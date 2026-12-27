@@ -5,13 +5,13 @@
         "name": "default",
         "type": "HarmonyOS",
         "material": {
-          "certpath": "C:\\Users\\skyuc\\.ohos\\config\\default_BiliTerm_OH_mYazD70NuPQa3t7Crwed2xVbZ3CwYglIWAxQo3f-WKE=.cer",
+          "certpath": "C:\\Users\\Administrator\\.ohos\\config\\default_WitBili-OH_WwIVRl2_XuFD_NlBEbYpHu_NjmKBncVHMoEuZ9yCKYs=.cer",
           "keyAlias": "debugKey",
-          "keyPassword": "0000001BC19B7187BA4FF0FD3213D29F7242EA1F5CB5D7D754476B28DB873EDE0E8F619882E4473E1BF833",
-          "profile": "C:\\Users\\skyuc\\.ohos\\config\\default_BiliTerm_OH_mYazD70NuPQa3t7Crwed2xVbZ3CwYglIWAxQo3f-WKE=.p7b",
+          "keyPassword": "0000001B037A14EA3C08DDDCEDFBEAABFF57127DF3752D71885DA5231E97C03C16D629991631713BA2605C",
+          "profile": "C:\\Users\\Administrator\\.ohos\\config\\default_WitBili-OH_WwIVRl2_XuFD_NlBEbYpHu_NjmKBncVHMoEuZ9yCKYs=.p7b",
           "signAlg": "SHA256withECDSA",
-          "storeFile": "C:\\Users\\skyuc\\.ohos\\config\\default_BiliTerm_OH_mYazD70NuPQa3t7Crwed2xVbZ3CwYglIWAxQo3f-WKE=.p12",
-          "storePassword": "0000001B300D556B462DEDC18D74F3995DE2DC2ECB61C0BC829F334DD3B7D41863C00491326F8FF1A1AAC3"
+          "storeFile": "C:\\Users\\Administrator\\.ohos\\config\\default_WitBili-OH_WwIVRl2_XuFD_NlBEbYpHu_NjmKBncVHMoEuZ9yCKYs=.p12",
+          "storePassword": "0000001BF691C483E93066013D66AA82D7BB02C97D6399F09786F0769045C786614C5BABBD29E2FA711891"
         }
       }
     ],
