@@ -58,9 +58,9 @@ export struct GuidePage {
       desc: '用演示视频把手势一个个试出来',
       points: [
         '点画面暂停 / 继续，双击画面切换填充',
-        '双指捏合缩放画面，长按画面临时 3 倍速',
+        '双指捏合缩放画面，滑动平移构图',
         '顶部清晰度可切 1080P / 720P / 480P',
-        '底部可调倍速，0.75 倍到 2 倍'
+        '底部可调音量与亮度，右上角「更多」打开面板'
       ],
       actionLabel: '播放演示视频',
       action: 'play',
@@ -236,7 +236,7 @@ export struct GuidePage {
   private doAction(item: GuideSlide): void {
     this.markDone(item.no);
     if (item.action === 'play') {
-      this.openDemoPlayer('演示视频 20 秒：长按画面试 3 倍速，双击试填充');
+      this.openDemoPlayer('演示视频 20 秒：点画面暂停、双击填充、双指缩放');
       return;
     }
     if (item.action === 'danmaku') {

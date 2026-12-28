@@ -160,7 +160,7 @@ export struct RollingDanmaku {
       w = text.length * this.FONT_SIZE;
     }
     item.width = w;
-    // 速度：长句略慢一点，短句略快，基数来自页面（倍速影响时也在页面里算）
+    // 速度：长句略慢一点，短句略快，基数来自弹幕自带的 speed 字段
     const base: number = 46 + speedFactor * 10;
     item.speed = base;
 

@@ -59,7 +59,6 @@ export struct VideoPlayerPage {
   @State isLoading: boolean = true;
   @State errorMsg: string = '';
   @State isPlaying: boolean = false;
-  @State playSpeed: number = 1.0;
   // ===== 音频 =====
   @State stateText: string = '';
   // ===== 手势缩放与拖拽 =====
@@ -76,7 +75,6 @@ export struct VideoPlayerPage {
   // ===== UI 控制 =====
   @State showControls: boolean = false;
   @State showMoreSheet: boolean = false;
-  @State currentSpeed: number = 1.0;
   @State currentProgress: number = 0;
   @State isSeeking: boolean = false;
   @State isSeekLoading: boolean = false;
@@ -152,7 +150,6 @@ export struct VideoPlayerPage {
   private saveScale: number = 1.0;
   private saveOffsetX: number = 0;
   private saveOffsetY: number = 0;
-  private speedBeforeLongPress: number = 1.0;
   // ===== IJKPlayer =====
   private mIjkMediaPlayer = IjkMediaPlayer.getInstance();
   private mContext: object | undefined = undefined;
@@ -198,12 +195,8 @@ export struct VideoPlayerPage {
       if (seekMs !== undefined) {
         this.audioRenderer.seekTo(seekMs);
       }
-      // 先把倍速下发给音频，再 play，否则 AVPlayer 会从 1.0x 起播
-      this.audioRenderer.setSpeed(this.currentSpeed);
       this.audioRenderer.play();
     }
-    // 从更多面板 / 暂停态恢复时，ijk 会把速度回落，这里补一次
-    this.applySpeedToPlayers();
     this.isPlaying = true;
     if (seekMs !== undefined) {
       this.danmakuIndex = 0;
@@ -245,26 +238,6 @@ export struct VideoPlayerPage {
     }
     this.danmakuIndex = 0;
     this.lastCheckedPosition = pos / 1000;
-  }
-
-  setSpeed(speed: number): void {
-    this.currentSpeed = speed;
-    this.applySpeedToPlayers();
-  }
-
-  /**
-   * 把 currentSpeed 下发到视频与音频两条播放器上（保持原样，不做任何换流/巡航补救）。
-   */
-  private applySpeedToPlayers(): void {
-    const speed: number = this.currentSpeed;
-    try {
-      this.mIjkMediaPlayer.setSpeed(String(speed) + 'f');
-    } catch (e) {
-      console.error('[IjkPlayer] 变速失败，原因：' + JSON.stringify(e));
-    }
-    if (this.isDashStream && this.audioRenderer) {
-      this.audioRenderer.setSpeed(speed);
-    }
   }
 
   // ===================================================================
@@ -477,13 +450,6 @@ export struct VideoPlayerPage {
               })
               .onActionEnd(() => {
                 this.onPanEnd();
-              }),
-            LongPressGesture({ duration: 500 })
-              .onAction(() => {
-                this.onLongPressStart();
-              })
-              .onActionEnd(() => {
-                this.onLongPressEnd();
               })
           )
         )
@@ -875,7 +841,6 @@ export struct VideoPlayerPage {
       currentProgress: this.currentProgress,
       totalDuration: this.totalDuration,
       isSeekLoading: this.isSeekLoading,
-      currentSpeed: this.currentSpeed,
       currentVolume: this.currentVolume,
       currentBrightness: this.currentBrightness,
       availableQualities: this.availableQualities,
@@ -888,10 +853,6 @@ export struct VideoPlayerPage {
         this.isSeeking = false;
         this.isSeekLoading = true;
         this.seekTo(value);
-      },
-      onSpeedChange: (speed: number): void => {
-        this.currentSpeed = speed;
-        this.setSpeed(speed);
       },
       onVolumeChange: (value: number): void => {
         this.currentVolume = value;
@@ -1050,7 +1011,6 @@ export struct VideoPlayerPage {
       if (videoPosMs > 300) {
         this.audioRenderer.seekTo(videoPosMs);
       }
-      this.applySpeedToPlayers();
       if (this.isPlaying && this.hasPlaybackStarted) {
         this.audioRenderer.play();
       }
@@ -1129,19 +1089,13 @@ export struct VideoPlayerPage {
           this.audioRenderer.seekTo(videoPosMs);
           setTimeout(() => {
             if (this.isPlaying && !this.isBuffering && this.audioRenderer) {
-              this.audioRenderer.setSpeed(this.currentSpeed);
               this.audioRenderer.play();
             }
           }, 200);
         } else {
-          this.audioRenderer.setSpeed(this.currentSpeed);
           this.audioRenderer.play();
         }
       }
-    }
-    // 缓冲恢复后 ijk 会回到 1.0x，这里统一再下发一次
-    if (this.isPlaying) {
-      this.applySpeedToPlayers();
     }
   }
 
@@ -1202,8 +1156,6 @@ export struct VideoPlayerPage {
       let videoPosMs: number = this.getVideoPosition();
 
       if (this.isPlaying && audioState === AudioRenderState.PAUSED) {
-        // 音频起播前先下发当前倍速，避免从 1.0x 起播后又被画面甩开
-        this.audioRenderer.setSpeed(this.currentSpeed);
         this.audioRenderer.play();
       } else if (!this.isPlaying && audioState === AudioRenderState.PLAYING) {
         this.audioRenderer.pause();
@@ -1506,12 +1458,6 @@ export struct VideoPlayerPage {
           this.barrageReady = true;
           this.startDanmakuTimer();
           this.startReportTimer();
-          // 新流 prepared 后补一次倍速：ijk 建流会把 rate 归 1.0
-          if (Math.abs(this.currentSpeed - 1.0) > 0.01) {
-            setTimeout(() => {
-              this.applySpeedToPlayers();
-            }, 300);
-          }
         }
       } as OnPreparedListener);
 
@@ -1578,8 +1524,6 @@ export struct VideoPlayerPage {
           if (pos > 0 && this.isDashStream && this.audioRenderer) {
             this.audioRenderer.syncPosition(pos);
           }
-          // seek 之后 ijk 与音频都会回落到 1.0x
-          this.applySpeedToPlayers();
           // 拖动后立刻把弹幕索引重新对齐到当前位置，避免从旧位置逐条追赶
           this.alignDanmakuToPosition(pos);
         }
@@ -1938,15 +1882,5 @@ export struct VideoPlayerPage {
   // ===================================================================
   //  更多面板（半模态）
   // ===================================================================
-
-  private onLongPressStart(): void {
-    this.setStateText("3.0x");
-    this.speedBeforeLongPress = this.currentSpeed;
-    this.setSpeed(3.0);
-  }
-
-  private onLongPressEnd(): void {
-    this.setSpeed(this.speedBeforeLongPress);
-  }
 
 }

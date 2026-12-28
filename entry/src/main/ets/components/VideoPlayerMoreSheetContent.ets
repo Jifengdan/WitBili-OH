@@ -12,7 +12,6 @@ export struct VideoPlayerMoreSheetContent {
   @Prop currentProgress: number = 0;
   @Prop totalDuration: number = 0;
   @Prop isSeekLoading: boolean = false;
-  @Prop currentSpeed: number = 1.0;
   @Prop currentVolume: number = 0.8;
   @Prop currentBrightness: number = 0.5;
   @Prop availableQualities: VideoQuality[] = [];
@@ -20,7 +19,6 @@ export struct VideoPlayerMoreSheetContent {
   @Prop batteryLevel: number = 100;
   onSeek: (value: number) => void = (_v: number): void => {};
   onSeekStart: () => void = (): void => {};
-  onSpeedChange: (speed: number) => void = (_s: number): void => {};
   onVolumeChange: (value: number) => void = (_v: number): void => {};
   onBrightnessChange: (value: number) => void = (_v: number): void => {};
   onQualitySwitch: (qn: number) => void = (_q: number): void => {};
@@ -34,10 +32,6 @@ export struct VideoPlayerMoreSheetContent {
 
         ListItem() {
           this.ProgressSection()
-        }
-
-        ListItem() {
-          this.SpeedSection()
         }
 
         ListItem() {
@@ -117,40 +111,6 @@ export struct VideoPlayerMoreSheetContent {
       }
       .width('100%')
       .alignContent(Alignment.Center)
-    }
-    .width('100%')
-    .padding({
-      top: 10,
-      bottom: 10,
-      left: 8,
-      right: 8
-    })
-    .backgroundColor('#bf2c2c2e')
-    .borderRadius(12)
-  }
-
-  @Builder
-  SpeedSection() {
-    Column({ space: 8 }) {
-      Text('播放倍速').fontSize(15).fontColor('#CCCCCC').width('100%')
-      Flex({ wrap: FlexWrap.Wrap }) {
-        ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0], (speed: number) => {
-          Button(speed + 'x')
-            .fontSize(12)
-            .fontColor(speed === this.currentSpeed ? Color.White : '#CCCCCC')
-            .backgroundColor(
-              speed === this.currentSpeed ? '#FF69B4' : '#333333'
-            )
-            .borderRadius(16)
-            .height(32)
-            .padding({ left: 14, right: 14 })
-            .margin(1)
-            .onClick(() => {
-              this.onSpeedChange(speed);
-            })
-        })
-      }
-      .width('100%')
     }
     .width('100%')
     .padding({
