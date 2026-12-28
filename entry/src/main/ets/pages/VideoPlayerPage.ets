@@ -22,7 +22,8 @@ import { VideoCard } from '../model/ContentCard';
 import { getDashPlayUrl, getPgDashPlayUrl, DashPlayUrlResult } from '../api/VideoStreamApi';
 import { reportWatchProgress } from '../api/HistoryApi';
 import { DashAudioRenderer, AudioRenderState } from '../utils/DashAudioRenderer';
-import { BarrageView, BarrageController, BarrageItem, BarrageOption } from '@esky/barrage';
+import { BarrageItem } from '@esky/barrage';
+import { RollingDanmaku, DanmakuRollController } from '../components/RollingDanmaku';
 import { getDanmakuItems, DanmakuData, createBarrageItem } from '../api/DanmakuApi';
 import { VideoQuality } from '../api/VideoDetailApi';
 import batteryInfo from '@ohos.batteryInfo';
@@ -70,7 +71,7 @@ export struct VideoPlayerPage {
   @State private baseWidth: number = 0;
   @State private baseHeight: number = 0;
   // ===== 弹幕 =====
-  private barrageController: BarrageController = new BarrageController();
+  private barrageController: DanmakuRollController = new DanmakuRollController();
   @State barrageReady: boolean = false;
   // ===== UI 控制 =====
   @State showControls: boolean = false;
@@ -152,8 +153,6 @@ export struct VideoPlayerPage {
   private saveOffsetX: number = 0;
   private saveOffsetY: number = 0;
   private speedBeforeLongPress: number = 1.0;
-  /** 倍速巡航定时器：播放器偶尔自己把倍速吃掉，这里定期补回来 */
-  private speedGuardTimerId: number | undefined = undefined;
   // ===== IJKPlayer =====
   private mIjkMediaPlayer = IjkMediaPlayer.getInstance();
   private mContext: object | undefined = undefined;
@@ -251,71 +250,20 @@ export struct VideoPlayerPage {
   setSpeed(speed: number): void {
     this.currentSpeed = speed;
     this.applySpeedToPlayers();
-    if (Math.abs(speed - 1.0) <= 0.01) {
-      this.stopSpeedGuard();
-    } else {
-      this.startSpeedGuard();
-    }
   }
 
   /**
-   * 把 currentSpeed 重新下发到视频与音频两条播放器上。
-   *
-   * ijk 的倍速只对「当前这一条已建立的流」生效：重连、切清晰度、缓冲恢复、
-   * 音频重新初始化之后都会悄悄回到 1.0x，所以这些时机都要补一次。
-   * 音频同样是 ijk 纯音频实例，倍率字符串与视频完全一致，不会再出现
-   * 「音频只有 5 个档位、追不上画面」的累漂。
+   * 把 currentSpeed 下发到视频与音频两条播放器上（保持原样，不做任何换流/巡航补救）。
    */
   private applySpeedToPlayers(): void {
     const speed: number = this.currentSpeed;
     try {
-      console.info('[IjkPlayer] Try change speed to ' + speed);
       this.mIjkMediaPlayer.setSpeed(String(speed) + 'f');
     } catch (e) {
-      // ijk 只接受字符串形式的选项值，失败的常见原因是这条流已经重建
       console.error('[IjkPlayer] 变速失败，原因：' + JSON.stringify(e));
     }
     if (this.isDashStream && this.audioRenderer) {
       this.audioRenderer.setSpeed(speed);
-    }
-  }
-
-  /**
-   * 倍速保持：ijk 在 seek、缓冲恢复、硬解重建之后会把 playback rate 悄悄吃回 1.0。
-   * 1s 巡航一次，发现掉档立刻补发，音频与视频一起补。
-   */
-  private startSpeedGuard(): void {
-    this.stopSpeedGuard();
-    this.speedGuardTimerId = setInterval(() => {
-      if (!this.isPlaying || this.isBuffering) {
-        return;
-      }
-      let speed: number = this.currentSpeed;
-      if (Math.abs(speed - 1.0) <= 0.01) {
-        return;
-      }
-      try {
-        let actual: number = this.mIjkMediaPlayer.getSpeed();
-        // 读不到（0/NaN）时不做判断，避免误判后反复重设
-        if (actual > 0.01 && Math.abs(actual - speed) > 0.05) {
-          console.info('[IjkPlayer] 倍速被重置为 ' + actual + '，补回 ' + speed);
-          this.mIjkMediaPlayer.setSpeed(String(speed) + 'f');
-        }
-      } catch (_e) { /* ignore */
-      }
-      if (this.isDashStream && this.audioRenderer) {
-        let audioSpeed: number = this.audioRenderer.getSpeed();
-        if (Math.abs(audioSpeed - speed) > 0.05) {
-          this.audioRenderer.setSpeed(speed);
-        }
-      }
-    }, 1000);
-  }
-
-  private stopSpeedGuard(): void {
-    if (this.speedGuardTimerId !== undefined) {
-      clearInterval(this.speedGuardTimerId);
-      this.speedGuardTimerId = undefined;
     }
   }
 
@@ -327,7 +275,6 @@ export struct VideoPlayerPage {
     this.clearBufferWatchdog();
     this.clearBufferOverlayTimer();
     this.stopReportTimer();
-    this.stopSpeedGuard();
     this.releasePlayer();
     this.releaseAudio();
     this.stopDanmakuTimer();
@@ -425,19 +372,10 @@ export struct VideoPlayerPage {
             }
 
             if (this.barrageReady && this.danmakuEnabled) {
-              BarrageView({
-                barrageController: this.barrageController,
-                option: {
-                  maxLine: 4,
-                  speed: 1.5,
-                  textAlpha: 0.7,
-                  isShowFPS: false
-                } as BarrageOption,
-                onCanvasReady: () => {
-                  this.barrageController.start();
-                },
-                onTouchBarrage: (item: BarrageItem) => {
-                  this.handleDanmakuTap(item);
+              RollingDanmaku({
+                controller: this.barrageController,
+                onBarrageTap: (text: string) => {
+                  this.handleDanmakuTap(text);
                 }
               }).width(this.barrageWidthValue()).height(this.barrageHeightValue())
                 .position({ x: this.barrageLeft, y: this.barrageTop })
@@ -731,8 +669,8 @@ export struct VideoPlayerPage {
    * BarrageItem 上携带的是发送时间戳（sendTimestamp），不是视频内时间，
    * 所以按文本回查弹幕池，取离当前进度最近的那一条作为跳转目标。
    */
-  private handleDanmakuTap(item: BarrageItem): void {
-    const text: string = (item.text === undefined || item.text === null) ? '' : item.text.trim();
+  private handleDanmakuTap(rawText: string): void {
+    const text: string = (rawText === undefined || rawText === null) ? '' : rawText.trim();
     if (text === '') {
       return;
     }
@@ -1095,6 +1033,7 @@ export struct VideoPlayerPage {
     }
     this.audioInitStarted = true;
 
+    // 原仓库实现：DASH 音频统一交给系统 AVPlayer 渲染（音画分离流的标准做法）
     try {
       this.audioRenderer = new DashAudioRenderer();
       this.audioRenderer.onStateChange((state: AudioRenderState) => {
@@ -1106,8 +1045,7 @@ export struct VideoPlayerPage {
       this.setStateText('音频加载中...');
       await this.audioRenderer.init(this.audioUrl);
 
-      // 先把音频对齐到画面当前位置，再决定是否起播。
-      // 之前是一 prepare 完就 play，音频常比画面早跑几百毫秒，一开播就是不同步。
+      // 先把音频对齐到画面当前位置，再决定是否起播
       let videoPosMs: number = this.getVideoPosition();
       if (videoPosMs > 300) {
         this.audioRenderer.seekTo(videoPosMs);
@@ -1524,7 +1462,8 @@ export struct VideoPlayerPage {
         } else if (data.type === 4) {
           this.pushFixedDanmaku(data.text, false, curMs);
         } else {
-          this.barrageController.addBarrage(createBarrageItem(data));
+          const bi: BarrageItem = createBarrageItem(data);
+          this.barrageController.add(bi.text, bi.textColor[0], bi.speed);
         }
         added++;
       }
@@ -1567,6 +1506,12 @@ export struct VideoPlayerPage {
           this.barrageReady = true;
           this.startDanmakuTimer();
           this.startReportTimer();
+          // 新流 prepared 后补一次倍速：ijk 建流会把 rate 归 1.0
+          if (Math.abs(this.currentSpeed - 1.0) > 0.01) {
+            setTimeout(() => {
+              this.applySpeedToPlayers();
+            }, 300);
+          }
         }
       } as OnPreparedListener);
 
