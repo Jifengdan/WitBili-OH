@@ -73,17 +73,43 @@ export interface DashPlayUrlResult {
 
 
 /**
- * 获取最高质量的音频流
- * 优先级：无损音轨 > 杜比全景声 > 最高码率普通音频
+ * 获取可用于播放的音频流
+ *
+ * 注意：不能盲目要「最高音质」。番剧（大会员高清/杜比）会下发 fLaC 无损轨和
+ * 杜比 EC-3 轨，手表上的 ijk 音频实例只能稳解 AAC（mp4a），选中无损/杜比轨
+ * 会直接初始化失败 —— 这就是“番剧音频不可用”的根因。
+ * 所以顺序改为：AAC 最高码率 > EC-3/AC-3 > 普通流最高码率 > 无损 > 杜比。
  */
 function getBestAudioStream(dashData: DashData): DashAudioStream | null {
-  // 优先返回无损音轨
-  if (dashData.flacAudio !== null) {
-    return dashData.flacAudio;
+  let pickByCodec = (keywords: string[]): DashAudioStream | null => {
+    let best: DashAudioStream | null = null;
+    for (let i: number = 0; i < dashData.audioStreams.length; i++) {
+      let s: DashAudioStream = dashData.audioStreams[i];
+      let codec: string = s.codecs.toLowerCase();
+      let matched: boolean = false;
+      for (let k: number = 0; k < keywords.length; k++) {
+        if (codec.indexOf(keywords[k]) >= 0) {
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        continue;
+      }
+      if (best === null || s.bandwidth > best.bandwidth) {
+        best = s;
+      }
+    }
+    return best;
+  };
+
+  let aac: DashAudioStream | null = pickByCodec(['mp4a', 'aac']);
+  if (aac !== null) {
+    return aac;
   }
-  // 其次返回杜比全景声
-  if (dashData.dolbyAudio !== null) {
-    return dashData.dolbyAudio;
+  let ec3: DashAudioStream | null = pickByCodec(['ec-3', 'ac-3', 'eac3']);
+  if (ec3 !== null) {
+    return ec3;
   }
   // 返回最高码率的普通音频流
   if (dashData.audioStreams.length > 0) {
@@ -94,6 +120,12 @@ function getBestAudioStream(dashData: DashData): DashAudioStream | null {
       }
     }
     return best;
+  }
+  if (dashData.flacAudio !== null) {
+    return dashData.flacAudio;
+  }
+  if (dashData.dolbyAudio !== null) {
+    return dashData.dolbyAudio;
   }
   return null;
 }
@@ -268,14 +300,17 @@ function getVideoStreamForQn(dashData: DashData, qn: number): DashVideoStream | 
  * 稿件接口与 PGC 番剧接口返回结构一致，共用本解析逻辑。
  */
 function parsePlayUrlData(data: Record<string, Object>, cid: number, qn: number,
-  danmakuUrl: string): DashPlayUrlResult {
+  danmakuUrl: string, preferDash: boolean = false): DashPlayUrlResult {
   let acceptDescription: string[] = (data['accept_description'] as string[]) || [];
   let acceptQuality: number[] = (data['accept_quality'] as number[]) || [];
   let lastPlayTime: number = (data['last_play_time'] as number) || 0;
 
   // 第一轮：durl（MP4 音视频合一）
-  let durl: Object[] = (data['durl'] as Object[]) || [];
-  if (durl.length > 0) {
+  // 番剧（PGC）要跳过这一轮：PGC 的 durls 常常是**纯画面分段**（音频只放在 dash.audio 里），
+  // 一旦优先取它，播出来就是画面正常、一点声音都没有。
+  let durl: Object[] = (data['durl'] as Object[]) || (data['durls'] as Object[]) || [];
+  let dashExists: boolean = !!(data['dash'] as Record<string, Object>);
+  if (durl.length > 0 && !(preferDash && dashExists)) {
     console.info('[VideoStreamApi] durl 数据存在，使用 MP4 流');
     let firstSeg: Record<string, Object> = durl[0] as Record<string, Object>;
     let rawUrl: string = (firstSeg['url'] as string) || '';
@@ -325,6 +360,23 @@ function parsePlayUrlData(data: Record<string, Object>, cid: number, qn: number,
       console.info('[VideoStreamApi] 选中音频流: id=' + audioStream.id
         + ', codecs=' + audioStream.codecs
         + ', bandwidth=' + audioStream.bandwidth);
+    }
+
+    // 番剧偶尔会下发「只有画面、没有 audio 的 dash」，这时宁可退回 durl 整段流，
+    // 也不要播成无声片
+    if (videoUrl !== '' && audioUrl === '' && durl.length > 0) {
+      console.info('[VideoStreamApi] dash 无音轨，回退到 durl 整段流');
+      let seg: Record<string, Object> = durl[0] as Record<string, Object>;
+      return {
+        videoUrl: ((seg['url'] as string) || '').replace(/\\u0026/g, '&'),
+        audioUrl: '',
+        dashData: dashData,
+        acceptDescription: acceptDescription,
+        acceptQuality: acceptQuality,
+        lastPlayTime: lastPlayTime,
+        danmakuUrl: danmakuUrl,
+        isDash: false
+      };
     }
 
     return {
@@ -405,13 +457,57 @@ export async function getDashPlayUrl(bvid: string, cid: number, qn: number): Pro
 }
 
 /**
+ * 取「网页端（html5）整段 MP4」地址——倍速播放成功率最高的一条路
+ *
+ * B 站对 platform=html5 + high_quality=1 的请求，会给一条音视频合一的 MP4（常见 720P），
+ * 不像 pc 平台那样只肯给 DASH 分离流。ijk 的倍速必须要音轨，所以这条流最管用。
+ *
+ * @returns 拿到 MP4 返回解析结果；没有则返回 null
+ */
+export async function getHtml5DurlPlayUrl(bvid: string, cid: number, qn: number): Promise<DashPlayUrlResult | null> {
+  let danmakuUrl: string = 'https://comment.bilibili.com/' + cid.toString() + '.xml';
+  let url: string = 'https://api.bilibili.com/x/player/wbi/playurl?'
+    + 'bvid=' + encodeURIComponent(bvid)
+    + '&cid=' + cid.toString()
+    + '&qn=' + qn.toString()
+    + '&fnval=1'
+    + '&fnver=0'
+    + '&platform=html5'
+    + '&high_quality=1';
+
+  try {
+    let signedUrl: string = await signWBI(url);
+    let resp: ApiResponse = await httpGet(signedUrl, { logTag: '[VideoStreamApi-HTML5]' });
+    if (resp.code !== 0 || !resp.data) {
+      console.info('[VideoStreamApi] html5 playurl 不可用: code=' + resp.code);
+      return null;
+    }
+    let data: Record<string, Object> = resp.data as Record<string, Object>;
+    let durl: Object[] = (data['durl'] as Object[]) || [];
+    if (durl.length === 0) {
+      console.info('[VideoStreamApi] html5 playurl 无 durl');
+      return null;
+    }
+    let result: DashPlayUrlResult = parsePlayUrlData(data, cid, qn, danmakuUrl);
+    if (result.videoUrl.length === 0) {
+      return null;
+    }
+    console.info('[VideoStreamApi] html5 整段流可用 qn=' + qn);
+    return result;
+  } catch (e) {
+    console.info('[VideoStreamApi] html5 playurl 异常: ' + String(e));
+    return null;
+  }
+}
+
+/**
  * 取一条「音视频合一、可变速」的播放地址（倍速播放专用）
  *
  * ijk 的倍速依赖 soundtouch 处理音频，官方明确说明「无音频数据的视频无法进行倍速播放」，
  * 而 DASH 的视频流是纯画面的，所以播放页一旦要变速就得换成 MP4（durl）整条流。
- * 高清晰度常常没有 durl，这里按清晰度阶梯降级找第一条带音轨的流。
+ * 先走 html5 平台（最容易拿到带音轨 MP4），再按清晰度阶梯降级试 pc 平台。
  *
- * @returns 找到返回解析结果（isDash=false）；所有清晰度都没有 durl 时返回 null
+ * @returns 找到返回解析结果（isDash=false）；都没有 durl 时返回 null
  */
 export async function getSpeedCapablePlayUrl(bvid: string, cid: number, qn: number): Promise<DashPlayUrlResult | null> {
   let danmakuUrl: string = 'https://comment.bilibili.com/' + cid.toString() + '.xml';
@@ -423,6 +519,16 @@ export async function getSpeedCapablePlayUrl(bvid: string, cid: number, qn: numb
     }
   }
 
+  // 第一轮：html5 平台整段 MP4（带音轨，720P 居多）
+  for (let i: number = 0; i < ladder.length; i++) {
+    let html5: DashPlayUrlResult | null = await getHtml5DurlPlayUrl(bvid, cid, ladder[i]);
+    if (html5 !== null && html5.videoUrl.length > 0) {
+      console.info('[VideoStreamApi] 可变速流来源=html5, qn=' + ladder[i]);
+      return html5;
+    }
+  }
+
+  // 第二轮：pc 平台的 durl（部分稿件 durl 只给低清晰度）
   for (let i: number = 0; i < ladder.length; i++) {
     let tryQn: number = ladder[i];
     try {
@@ -456,14 +562,14 @@ export async function getSpeedCapablePlayUrl(bvid: string, cid: number, qn: numb
  * @param cid   单集 cid
  * @param qn    目标清晰度
  */
-export async function getPgDashPlayUrl(epId: number, cid: number, qn: number): Promise<DashPlayUrlResult> {
+export async function getPgDashPlayUrl(epId: number, cid: number, qn: number, fnval: number = 4048): Promise<DashPlayUrlResult> {
   let danmakuUrl: string = 'https://comment.bilibili.com/' + cid.toString() + '.xml';
 
   let url: string = 'https://api.bilibili.com/pgc/player/web/playurl?'
     + 'ep_id=' + epId.toString()
     + '&cid=' + cid.toString()
     + '&qn=' + qn.toString()
-    + '&fnval=4048'
+    + '&fnval=' + fnval.toString()
     + '&fourk=1'
     + '&fnver=0'
     + '&platform=pc';
@@ -502,5 +608,5 @@ export async function getPgDashPlayUrl(epId: number, cid: number, qn: number): P
     throw new Error(reason);
   }
 
-  return parsePlayUrlData(result, cid, qn, danmakuUrl);
+  return parsePlayUrlData(result, cid, qn, danmakuUrl, true);
 }

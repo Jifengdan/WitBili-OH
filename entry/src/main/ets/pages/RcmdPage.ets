@@ -17,6 +17,7 @@ import {
   UpdateCheckResult
 } from '../api/UpdateApi';
 import { bgImageByKey, BG_DEFAULT_KEY, fgOnBg } from '../utils/BgUtil';
+import { filterNotInterested } from '../utils/NotInterested';
 
 const RELEASE_URL: string = 'https://github.com/LecAfyc/WitBili-OH/releases';
 
@@ -89,6 +90,9 @@ export struct RcmdPage {
     .width('100%')
     .hideBackButton(true)
     .hideTitleBar(true)
+    .onShown(() => {
+      this.pruneNotInterested();
+    })
     .backgroundImage(bgImageByKey(this.customBgKey)).backgroundImageSize(ImageSize.Cover)
   }
 
@@ -197,16 +201,18 @@ export struct RcmdPage {
 
     try {
       let result = await getRecommend();
+      // 详情页标记过「不感兴趣」的稿件，这里直接剔掉，不再推送
+      let items: VideoCard[] = filterNotInterested(result.items);
       if (this.firstLoad) {
-        this.videoDS.resetData(result.items);
+        this.videoDS.resetData(items);
         this.videoListCount = this.videoDS.totalCount();
         this.firstLoad = false;
       } else {
-        this.videoDS.appendData(result.items);
+        this.videoDS.appendData(items);
         this.videoDS.trimTo(50);
         this.videoListCount = this.videoDS.totalCount();
       }
-      this.hasMore = result.items.length > 0;
+      this.hasMore = items.length > 0;
       if (this.videoListCount === 0) {
         this.errorMessage = '暂无推荐内容';
       }
@@ -216,6 +222,19 @@ export struct RcmdPage {
     } finally {
       this.isLoading = false;
       this.isRefreshing = false;
+    }
+  }
+
+  /** 从详情页回来时，把刚标记「不感兴趣」的稿件从当前列表里摘掉 */
+  private pruneNotInterested(): void {
+    let all: VideoCard[] = this.videoDS.getAllData();
+    if (all === undefined || all.length === 0) {
+      return;
+    }
+    let kept: VideoCard[] = filterNotInterested(all);
+    if (kept.length !== all.length) {
+      this.videoDS.resetData(kept);
+      this.videoListCount = kept.length;
     }
   }
 

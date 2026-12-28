@@ -18,6 +18,10 @@ import { addToView } from '../api/HistoryApi';
 import { av2bv, formatCount } from '../api/CommonApi';
 import { getVideoQualities, VideoQuality } from '../api/VideoDetailApi';
 import { getPreferredQn } from '../utils/VideoPlayerUtils';
+import { getDashPlayUrl } from '../api/VideoStreamApi';
+import { offlineCache, CacheEntry } from '../utils/OfflineCache';
+import { common } from '@kit.AbilityKit';
+import { markNotInterested } from '../utils/NotInterested';
 
 /** bindMenu 菜单项 */
 interface MenuAction {
@@ -63,11 +67,20 @@ export struct VideoDetailArc {
   @State qualities: VideoQuality[] = [];
   @State selectedQn: number = getPreferredQn();
 
+  // ===== 普通稿件缓存状态（与番剧共用同一套 OfflineCache） =====
+  @State cacheText: string = '缓存';
+  private cacheTimer: number | undefined = undefined;
+
   // ===== 生命周期：加载数据 =====
   aboutToAppear(): void {
+    this.initCache();
     if (this.pageParam && (this.pageParam.bvid || this.pageParam.aid > 0)) {
       this.loadVideoDetail();
     }
+  }
+
+  aboutToDisappear(): void {
+    this.stopCacheTimer();
   }
 
   onPageParamChanged(): void {
@@ -405,6 +418,27 @@ export struct VideoDetailArc {
           })
         }
 
+        // ── 5a. 缓存按钮（普通稿件也能离线缓存） ──
+        ListItem() {
+          Row() {
+            Text('↓')
+              .fontSize(14)
+              .fontColor(this.cacheText === '已缓存' ? '#FB7299' : '#CCCCCC')
+              .margin({ right: 5 })
+            Text(this.cacheText)
+              .fontSize(13)
+              .fontColor(this.cacheText === '已缓存' ? '#FB7299' : '#DDDDDD')
+          }
+          .width('88%')
+          .height(38)
+          .borderRadius(19)
+          .backgroundColor('rgba(44,44,44,0.85)')
+          .justifyContent(FlexAlign.Center)
+          .onClick(() => {
+            this.onCacheClick();
+          })
+        }
+
         // ── 5b. 清晰度选择（加载完成后显示） ──
         if (this.qualities.length > 0) {
           ListItem() {
@@ -649,8 +683,8 @@ export struct VideoDetailArc {
           .justifyContent(FlexAlign.Center)
           .bindMenu(new Array<MenuAction>(
             {
-              value: '缓存', action: () => {
-                console.info('[More] 缓存');
+              value: '缓存到手表', action: () => {
+                this.onCacheClick();
               }
             },
             {
@@ -671,6 +705,23 @@ export struct VideoDetailArc {
                 } else {
                   this.toast(res.message || '加入失败');
                 }
+              }
+            },
+            {
+              value: '不感兴趣', action: () => {
+                let bvid: string = this.bv;
+                if (bvid === '') {
+                  this.toast('视频ID无效');
+                  return;
+                }
+                let added: boolean = markNotInterested(bvid);
+                this.toast(added ? '已减少此类推荐，下次不再推送' : '这个视频已经标记过了');
+                // 标记完直接回列表，省得用户又看一遍
+                setTimeout(() => {
+                  if (this.pageStack.size() > 1) {
+                    this.pageStack.pop();
+                  }
+                }, 600);
               }
             }
           ))
@@ -719,6 +770,147 @@ export struct VideoDetailArc {
       }
     }
     return this.pages[0].cid;
+  }
+
+  // ===== 普通稿件缓存 =====
+
+  private initCache(): void {
+    try {
+      let ctx: common.UIAbilityContext | undefined = AppStorage.get<common.UIAbilityContext>('UiAbilityContext');
+      if (ctx !== undefined) {
+        offlineCache.init(ctx as common.Context);
+      }
+    } catch (e) {
+      console.warn('[VideoDetail] 缓存初始化失败: ' + String(e));
+    }
+    this.refreshCacheState();
+    this.stopCacheTimer();
+    this.cacheTimer = setInterval(() => {
+      this.refreshCacheState();
+    }, 1000);
+  }
+
+  private stopCacheTimer(): void {
+    if (this.cacheTimer !== undefined) {
+      clearInterval(this.cacheTimer);
+      this.cacheTimer = undefined;
+    }
+  }
+
+  private bvidOf(): string {
+    return this.pageParam.bvid !== '' ? this.pageParam.bvid : av2bv(this.pageParam.aid);
+  }
+
+  private currentPartTitle(): string {
+    for (let i: number = 0; i < this.pages.length; i++) {
+      if (this.pages[i].page === this.currentPage) {
+        return this.pages[i].part;
+      }
+    }
+    return '';
+  }
+
+  private currentPartDuration(): number {
+    for (let i: number = 0; i < this.pages.length; i++) {
+      if (this.pages[i].page === this.currentPage) {
+        return this.pages[i].duration;
+      }
+    }
+    return this.duration;
+  }
+
+  private qnNameOf(qn: number): string {
+    for (let i: number = 0; i < this.qualities.length; i++) {
+      if (this.qualities[i].qn === qn) {
+        return this.qualities[i].name;
+      }
+    }
+    const map: Record<number, string> = { 16: '360P', 32: '480P', 64: '720P', 74: '720P60', 80: '1080P' };
+    const hit: string | undefined = map[qn];
+    return hit !== undefined ? hit : (qn.toString() + 'P');
+  }
+
+  /** 普通稿件的缓存键：video_<bvid>_<cid>_<qn> */
+  private cacheKeyOf(): string {
+    return 'video_' + this.bvidOf() + '_' + this.getCurrentCid().toString() + '_' + this.selectedQn.toString();
+  }
+
+  private refreshCacheState(): void {
+    if (this.isLoading || this.pages.length === 0) {
+      this.cacheText = '缓存';
+      return;
+    }
+    const key: string = this.cacheKeyOf();
+    const p = offlineCache.progressOf(key);
+    if (p.state === 'downloading' && p.totalBytes > 0) {
+      const pct: number = Math.floor(p.receivedBytes * 100 / p.totalBytes);
+      this.cacheText = '缓存中 ' + pct.toString() + '%';
+      return;
+    }
+    if (offlineCache.find(key) !== null) {
+      this.cacheText = '已缓存';
+      return;
+    }
+    if (p.state === 'failed') {
+      this.cacheText = '缓存失败 · 点此重试';
+      return;
+    }
+    this.cacheText = '缓存到手表';
+  }
+
+  private onCacheClick(): void {
+    if (this.isLoading) {
+      this.toast('视频信息还在加载');
+      return;
+    }
+    const cid: number = this.getCurrentCid();
+    if (cid <= 0) {
+      this.toast('还没拿到分P信息，稍后再试');
+      return;
+    }
+    const key: string = this.cacheKeyOf();
+    if (offlineCache.isDownloading(key)) {
+      this.toast('这一集正在缓存中');
+      return;
+    }
+    if (offlineCache.find(key) !== null) {
+      this.toast('这一集已经缓存好了，可在菜单「缓存」里找到');
+      return;
+    }
+
+    const qn: number = this.selectedQn;
+    const entry: CacheEntry = new CacheEntry();
+    entry.key = key;
+    entry.title = this.pageParam.title;
+    entry.subTitle = this.pages.length > 1 ? this.currentPartTitle() : '';
+    entry.cover = this.pageParam.cover;
+    entry.qn = qn;
+    entry.qnName = this.qnNameOf(qn);
+    entry.source = 'video';
+    entry.cid = cid;
+    entry.aid = this.pageParam.aid;
+    entry.bvid = this.bvidOf();
+    entry.durationMs = this.currentPartDuration() * 1000;
+
+    this.cacheText = '准备中...';
+    this.toast('开始缓存（' + entry.qnName + '）');
+
+    getDashPlayUrl(this.bvidOf(), cid, qn).then((res) => {
+      const videoUrl: string = res.videoUrl;
+      const audioUrl: string = res.isDash ? res.audioUrl : '';
+      if (videoUrl === '') {
+        this.toast('拿不到播放地址，缓存失败');
+        return;
+      }
+      offlineCache.download(entry, videoUrl, audioUrl).then((ok: boolean) => {
+        this.toast(ok ? '缓存完成，可在「缓存」里离线播放' : '缓存失败，请重试');
+        this.refreshCacheState();
+      }).catch(() => {
+        this.toast('缓存失败，请重试');
+      });
+    }).catch(() => {
+      this.toast('获取播放地址失败，请检查网络');
+    });
   }
 
   // ===== 加载清晰度列表 =====

@@ -30,6 +30,7 @@ import { VideoListPage } from './VideoListPage';
 import { MessageListPage } from './MessageListPage';
 import { ChatPage } from './ChatPage';
 import { SettingsPage } from './SettingsPage';
+import { GuidePage } from './GuidePage';
 import { resolveEffectiveShape, getShapeLayout, EffectiveShape } from '../utils/ShapeUtils';
 
 PersistentStorage.persistProp('AccountData', 'null');
@@ -45,6 +46,8 @@ PersistentStorage.persistProp('preferLowQuality', false);
 PersistentStorage.persistProp('alwaysDanmaku', false);
 // 永不记录历史记录（开启后播放页不再上报观看进度）
 PersistentStorage.persistProp('neverRecordHistory', false);
+// 不感兴趣的稿件 bvid 名单（详情页「更多 → 不感兴趣」写入，推荐流自动跳过）
+PersistentStorage.persistProp('notInterestedBvids', '[]');
 // 背景主题键（默认原版深色，设置页「个性化」可切换）
 PersistentStorage.persistProp('customBgKey', 'dark');
 /** 背景默认值迁移标记：只在升级到带此标记的版本时强制回一次鸿蒙白 */
@@ -123,6 +126,8 @@ struct Index {
       ChatPage();
     } else if (name === 'Settings') {
       SettingsPage();
+    } else if (name === 'Guide') {
+      GuidePage();
     }
   }
 

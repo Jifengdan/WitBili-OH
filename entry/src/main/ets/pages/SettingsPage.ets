@@ -403,6 +403,43 @@ export struct SettingsPage {
             .borderRadius(16)
             .backgroundColor(cardBgOf(this.customBgKey))
 
+            // ===== 新手引导（常驻入口，随时可回看）=====
+            this.SectionTitle('新手引导')
+
+            Column() {
+              Row() {
+                Column() {
+                  Text('功能全览')
+                    .fontSize(17)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(fgCardOf(this.customBgKey))
+                  Text('推荐流、播放手势、弹幕、视频与番剧缓存、评论、菜单与设置，共 8 页；每页都有「试一试」按钮，点一下当场就能上手')
+                    .fontSize(12)
+                    .fontColor(fgCardSubOf(this.customBgKey))
+                    .margin({ top: 4 })
+                    .width('100%')
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+
+                Text('>')
+                  .fontSize(16)
+                  .fontColor('#FB7299')
+                  .margin({ left: 6 })
+              }
+              .width('100%')
+              .padding({ top: 14, bottom: 14 })
+              .alignItems(VerticalAlign.Center)
+              .onClick(() => {
+                this.pageStack.pushPath({ name: 'Guide' });
+              })
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16 })
+            .borderRadius(16)
+            .backgroundColor(cardBgOf(this.customBgKey))
+            .margin({ bottom: 18 })
+
             Text('反馈渠道：@0o0社区 基枫丹')
               .fontSize(12)
               .fontColor(fgSubOnBg(this.customBgKey))

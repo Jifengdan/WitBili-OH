@@ -10,6 +10,7 @@ import { VideoCard } from '../model/ContentCard';
 import { offlineCache, CacheEntry, CacheProgress } from '../utils/OfflineCache';
 import { bgImageByKey, BG_DEFAULT_KEY, fgOnBg, fgSubOnBg } from '../utils/BgUtil';
 import { common } from '@kit.AbilityKit';
+import fs from '@ohos.file.fs';
 
 @Component
 export struct CacheListPage {
@@ -90,6 +91,14 @@ export struct CacheListPage {
   private playEntry(entry: CacheEntry): void {
     let videoPath: string = offlineCache.videoPathOf(entry.key);
     let audioPath: string = offlineCache.audioPathOf(entry.key);
+    // 普通稿件可能缓存的是 MP4 单流（没有独立音频文件），这时不能把空音频路径传给播放器
+    try {
+      if (!fs.accessSync(audioPath)) {
+        audioPath = '';
+      }
+    } catch (_e) {
+      audioPath = '';
+    }
     let card: VideoCard = new VideoCard(
       entry.subTitle !== '' ? entry.subTitle : entry.title,
       entry.title,
@@ -127,29 +136,37 @@ export struct CacheListPage {
     NavDestination() {
       Stack() {
         Column() {
-          List({ space: 8 }) {
-            ListItem() {
-              Row() {
-                Text('我的缓存')
-                  .fontSize(15)
-                  .fontColor(fgOnBg(this.customBgKey))
-                  .fontWeight(FontWeight.Bold)
-                  .layoutWeight(1)
-                Text(this.totalSizeText)
-                  .fontSize(10)
-                  .fontColor(fgSubOnBg(this.customBgKey))
-              }
-              .width('100%')
-              .padding({ left: 2, top: 4, bottom: 4 })
+          // 一级页头部：和推荐 / 设置一致，点标题打开侧边菜单（没有返回按钮）
+          Row() {
+            Row() {
+              Circle().width(8).height(8).fill('#FB7299')
+              Text('缓存')
+                .fontSize(16)
+                .fontColor(fgOnBg(this.customBgKey))
+                .fontWeight(FontWeight.Medium)
+                .margin({ left: 4 })
+              Text(this.totalSizeText)
+                .fontSize(9)
+                .fontColor(fgSubOnBg(this.customBgKey))
+                .margin({ left: 5 })
             }
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              this.pageStack.pushPath({ name: 'Menu' });
+            })
+          }
+          .width('100%')
+          .padding({ top: 10, bottom: 6 })
+          .justifyContent(FlexAlign.Center)
 
+          List({ space: 8 }) {
             if (this.entries.length === 0) {
               ListItem() {
                 Column() {
                   Text('还没有缓存')
                     .fontSize(13)
                     .fontColor('#888888')
-                  Text('在番剧单集页点「缓存」即可离线保存')
+                  Text('视频详情页点「缓存到手表」，番剧单集页点「缓存」')
                     .fontSize(10)
                     .fontColor('#666666')
                     .margin({ top: 6 })
@@ -285,19 +302,6 @@ export struct CacheListPage {
         }
         .width('100%').height('100%')
         .padding({ left: 16, right: 16, top: 8, bottom: 16 })
-
-        Row() {
-          Text('<').fontSize(18).fontColor('#FB7299').width(24).textAlign(TextAlign.Center)
-          Text('返回').fontSize(15).fontColor(fgOnBg(this.customBgKey)).margin({ left: 4 })
-        }
-        .width('30%').position({ x: 80, y: 8 })
-        .padding({ left: 2, top: 8, bottom: 8 })
-        .borderRadius(10).backgroundColor('rgba(22,22,22,0.6)')
-        .onClick(() => {
-          if (this.pageStack.size() > 1) {
-            this.pageStack.pop();
-          }
-        })
       }
       .width('100%').height('100%')
     }
