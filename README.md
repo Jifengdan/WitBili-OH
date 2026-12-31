@@ -86,6 +86,12 @@ hvigorw assembleHap --no-daemon --mode module -p product=default -p buildMode=de
 
 本版本为 @0o0社区 基枫丹 的二次分发版本，问题反馈请走社区群，不要打扰上游作者。
 
+**素材与参考**
+
+- 应用图标中的二次元形象（22 娘 Q 版）**借鉴自「腕上哔哩」**，仅用于本二次分发版的图标标识，版权归原作者所有，如原作者认为不妥会立即更换
+- 界面交互参考 [哔哩终端](https://github.com/PianoEthan/BiliTerminal)
+- 代码基础来自 [LecAfyc/WitBili-OH](https://github.com/LecAfyc/WitBili-OH)
+
 **开源软件声明**
 
 本应用使用了由 Bilibili 开发的 ijkplayer 多媒体播放器鸿蒙版。
