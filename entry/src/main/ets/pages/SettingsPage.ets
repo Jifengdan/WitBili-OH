@@ -6,6 +6,7 @@
  * 所有偏好写入 AppStorage + PersistentStorage，重启保留。
  */
 
+import { bundleManager } from '@kit.AbilityKit';
 import { getScreenSideVp, resolveEffectiveShape } from '../utils/ShapeUtils';
 import {
   bgImageByKey,
@@ -48,7 +49,18 @@ export struct SettingsPage {
     { value: 'rect', label: '方形' }
   ];
 
+  /** 页面最底部显示的版本信息，从应用自身的 bundleInfo 读取，改版本号后自动跟着变 */
+  @State versionText: string = '';
+
   aboutToAppear(): void {
+    try {
+      const info: bundleManager.BundleInfo =
+        bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      this.versionText = 'WitBili-OH v' + info.versionName + ' · ' + info.versionCode.toString();
+    } catch (e) {
+      console.warn('[SettingsPage] 读取版本信息失败:', String(e));
+      this.versionText = 'WitBili-OH';
+    }
     const valid: boolean = this.shapeOptions.some((opt: ShapeOption) => opt.value === this.screenShape);
     if (!valid) {
       this.screenShape = 'auto';
@@ -445,6 +457,14 @@ export struct SettingsPage {
               .fontColor(fgSubOnBg(this.customBgKey))
               .width('100%')
               .margin({ top: 10, bottom: 4 })
+              .textAlign(TextAlign.Center)
+
+            // 页面最底部：告诉用户当前装的到底是哪个版本
+            Text(this.versionText)
+              .fontSize(11)
+              .fontColor(fgSubOnBg(this.customBgKey))
+              .width('100%')
+              .margin({ top: 2, bottom: 6 })
               .textAlign(TextAlign.Center)
           }
           .width('100%')
