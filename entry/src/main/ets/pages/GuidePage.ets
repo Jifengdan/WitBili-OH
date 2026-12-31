@@ -295,20 +295,20 @@ export struct GuidePage {
   }
 
   @Builder
-  SlideCard(item: GuideSlide) {
+  SlideCard() {
     Column() {
       Row() {
-        Text(item.no)
+        Text(this.currentSlide().no)
           .fontSize(26)
           .fontWeight(FontWeight.Bold)
           .fontColor('#FB7299')
         Column() {
-          Text(item.title)
+          Text(this.currentSlide().title)
             .fontSize(16)
             .fontWeight(FontWeight.Medium)
             .fontColor(fgOnBg(this.customBgKey))
             .width('100%')
-          Text(item.desc)
+          Text(this.currentSlide().desc)
             .fontSize(10)
             .fontColor(fgSubOnBg(this.customBgKey))
             .margin({ top: 2 })
@@ -327,7 +327,7 @@ export struct GuidePage {
         .margin({ top: 6, bottom: 6 })
 
       Column({ space: 4 }) {
-        ForEach(item.points, (p: string) => {
+        ForEach(this.currentSlide().points, (p: string) => {
           Row() {
             Circle()
               .width(4)
@@ -347,7 +347,7 @@ export struct GuidePage {
       .width('100%')
       .alignItems(HorizontalAlign.Start)
 
-      if (item.demo) {
+      if (this.currentSlide().demo) {
         Row() {
           Text('演示视频')
             .fontSize(9)
@@ -369,7 +369,7 @@ export struct GuidePage {
       }
 
       Row() {
-        Text(this.hasDone(item.no) ? '已体验 · ' + item.actionLabel : item.actionLabel)
+        Text(this.hasDone(this.currentSlide().no) ? '已体验 · ' + this.currentSlide().actionLabel : this.currentSlide().actionLabel)
           .fontSize(11)
           .fontColor('#FFFFFF')
           .maxLines(1)
@@ -382,7 +382,7 @@ export struct GuidePage {
       .backgroundColor('#FB7299')
       .justifyContent(FlexAlign.Center)
       .onClick(() => {
-        this.doAction(item);
+        this.doAction(this.currentSlide());
       })
     }
     .width('100%')
@@ -427,7 +427,7 @@ export struct GuidePage {
           // 圆表可用高度有限，内容比一屏高时允许上下滚动，避免要点和按钮被裁掉看不全
           Scroll(this.slideScroller) {
             Column() {
-              this.SlideCard(this.currentSlide())
+              this.SlideCard()
             }
             .width('100%')
             .alignItems(HorizontalAlign.Center)
