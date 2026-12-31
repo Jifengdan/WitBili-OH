@@ -6,6 +6,8 @@
 
 **@0o0社区 基枫丹 二次分发版 · v2.0.5（versionCode 2000500）**
 
+[更新日志](CHANGELOG.md)
+
 </div>
 
 > 本仓库源代码基于上游 [LecAfyc/WitBili-OH](https://github.com/LecAfyc/WitBili-OH) 二次开发，针对圆表（466×466，华为 Watch 5 / 6、超新星 x1 pro 等）做了适配与功能扩充，并在上游基础上修复了一批播放、弹幕与界面问题。
