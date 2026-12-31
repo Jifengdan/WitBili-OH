@@ -4,6 +4,7 @@ import { LoginPage } from './LoginPage';
 import { OobePage } from './OobePage';
 import { QRCodePage } from './QrCodePage';
 import { RcmdPage } from './RcmdPage';
+import { PopularPage } from './PopularPage';
 import {
   restoreCookiesFromStorage,
   checkCookieRefreshIfNeeded,
@@ -82,6 +83,8 @@ struct Index {
     } else if (name ===
       'Rcmd') {
       RcmdPage()
+    } else if (name === 'Popular') {
+      PopularPage()
     } else if (name === 'Login') {
       LoginPage()
     } else if (name ===

@@ -30,13 +30,18 @@ import batteryInfo from '@ohos.batteryInfo';
 import vibrator from '@ohos.vibrator';
 import { audio as harmoniousAudio } from '@kit.AudioKit';
 import { LengthMetrics, window } from '@kit.ArkUI';
-import { applyDefaultPlayerOptions, setupPlayerHeaders, getPreferredQn, formatTime } from '../utils/VideoPlayerUtils';
+import { applyDefaultPlayerOptions, setupPlayerHeaders, getPreferredQn, formatTime, isPlayerDebugEnabled } from '../utils/VideoPlayerUtils';
 import { VideoPlayerMoreSheetContent } from '../components/VideoPlayerMoreSheetContent';
+import { DanmakuScheduler, DanmakuTickResult } from '../utils/DanmakuScheduler';
+import { ProgressReporter } from '../utils/ProgressReporter';
+import { PlaybackGuard } from '../utils/PlaybackGuard';
 
 /** 固定在画面上的弹幕（顶部 / 底部弹幕），由页面自己渲染 */
 interface FixedDanmaku {
   key: number;
   text: string;
+  /** 这句话被重复发了多少次：>20 时合并成一行显示「内容 ×N」，普通弹幕固定为 1 */
+  count: number;
   /** 过期时刻：视频时间轴上的毫秒位置（不是墙上时间，暂停时不会继续倒计时） */
   expireAt: number;
 }
@@ -76,18 +81,22 @@ export struct VideoPlayerPage {
   @State showControls: boolean = false;
   @State showMoreSheet: boolean = false;
   @State currentProgress: number = 0;
-  @State isSeeking: boolean = false;
+  /** 拖动中：只参与逻辑判定，不进 build，避免拖动时整页重建 */
+  private isSeeking: boolean = false;
   @State isSeekLoading: boolean = false;
-  @State isBuffering: boolean = false;
+  /**
+   * 缓冲中 / 是否已起播 / 是否正在拖动：只用于逻辑判定，build 里一处都没用到。
+   * 故意不加 @State——网络抖动时 701/702 会成对高频出现，
+   * 每来一次就换一个 @State 会触发整页重建，画面反而更顿。
+   */
+  private isBuffering: boolean = false;
   /** 真实缓冲状态（逻辑用）之外的「是否画遮罩」：短暂抖动不弹遮罩，避免看起来一直在加载 */
   @State showBufferOverlay: boolean = false;
   @State isReconnecting: boolean = false;
   @State retryCount: number = 0;
-  @State hasPlaybackStarted: boolean = false;
+  private hasPlaybackStarted: boolean = false;
   private savedPositionOnError: number = 0;
   private readonly MAX_RETRY: number = 3;
-  /** 稳定播放计时器：稳定播放 30s 后才把重连计数清零，避免抖动时无限重连 */
-  private stableTimerId: number | undefined = undefined;
   @State totalDuration: number = 0;
   @State wasPlayingBeforeSheet: boolean = false;
   @State danmakuEnabled: boolean = true;
@@ -127,20 +136,10 @@ export struct VideoPlayerPage {
   private syncTimerId: number | undefined = undefined;
   private lastAudioSeekMs: number = 0;
   // ===== 观看进度上报（历史记录）=====
-  /** 上次上报的时间戳，用于节流，避免每次点屏幕都发请求 */
-  private lastReportAt: number = 0;
-  /** 是否已有一次上报在途，防止并发请求堆积 */
-  private reportInFlight: boolean = false;
-  /** 两次上报的最小间隔：60s */
-  private readonly REPORT_MIN_INTERVAL_MS: number = 60000;
-  /** 定时上报：只有它负责上报，交互（点屏幕/开面板）不再触发网络请求 */
-  private reportTimerId: number | undefined = undefined;
-  /** 缓冲看门狗：701 之后迟迟等不到 702 时兜底收掉「加载中」 */
-  private bufferWatchdogId: number | undefined = undefined;
-  /** 进入缓冲时的视频位置，用于判断画面是否仍在推进 */
-  private bufferStartPosMs: number = 0;
-  /** 缓冲遮罩延迟显示：轻抖 500ms 内不弹「加载中」 */
-  private bufferOverlayTimerId: number | undefined = undefined;
+  /** 节流 / 去重 / 定时器都交给它，页面只管提供当前进度 */
+  private reporter: ProgressReporter = new ProgressReporter();
+  /** 缓冲看门狗、遮罩延迟、重连计数复位：统一交给它 */
+  private guard: PlaybackGuard = new PlaybackGuard();
   private readonly MIN_SCALE: number = 0.5;
   private readonly MAX_SCALE: number = 3.0;
   private maxOffsetX: number = 0;
@@ -150,20 +149,22 @@ export struct VideoPlayerPage {
   private saveScale: number = 1.0;
   private saveOffsetX: number = 0;
   private saveOffsetY: number = 0;
+  /** 拖动中的最新位移（节流用，松手时补上最后一帧） */
+  private pendingOffsetX: number = 0;
+  private pendingOffsetY: number = 0;
+  private lastPanApplyMs: number = 0;
   // ===== IJKPlayer =====
   private mIjkMediaPlayer = IjkMediaPlayer.getInstance();
   private mContext: object | undefined = undefined;
   private readonly XCOMPONENT_ID: string = 'xcomponentId';
   private xcController: XComponentController = new XComponentController();
-  private danmakuDataList: Array<DanmakuData> = [];
-  private danmakuIndex: number = 0;
+  private danmakuScheduler: DanmakuScheduler = new DanmakuScheduler();
   private danmakuTimer: number | undefined = undefined;
-  private lastCheckedPosition: number = 0;
   private fixedDanmakuSeq: number = 0;
   /** 单条固定弹幕在屏上停留时长（毫秒基准，长文本略加长） */
   private readonly FIXED_DANMAKU_BASE_MS: number = 4200;
-  /** 落后当前播放位置多少秒以上的弹幕直接丢弃，避免积压导致"慢半拍" */
-  private readonly DANMAKU_MAX_LAG_SEC: number = 2.0;
+  /** 同一句置顶 / 置底弹幕重复超过这个数，就合并成一行「内容 ×N」 */
+  private readonly FIXED_REPEAT_COLLAPSE: number = 20;
   // ===== 历史记录上报 =====
   private controlsTimerId: number | undefined = undefined;
   private moreProgressTimerId: number | undefined = undefined;
@@ -199,7 +200,7 @@ export struct VideoPlayerPage {
     }
     this.isPlaying = true;
     if (seekMs !== undefined) {
-      this.danmakuIndex = 0;
+      this.danmakuScheduler.reset();
     }
     if (this.danmakuEnabled) {
       this.barrageController.start();
@@ -236,8 +237,7 @@ export struct VideoPlayerPage {
     if (this.isDashStream && this.audioRenderer) {
       this.audioRenderer.seekTo(pos);
     }
-    this.danmakuIndex = 0;
-    this.lastCheckedPosition = pos / 1000;
+    this.danmakuScheduler.alignTo(pos);
   }
 
   // ===================================================================
@@ -358,21 +358,20 @@ export struct VideoPlayerPage {
             if (this.danmakuEnabled && this.topDanmakuList.length > 0) {
               Column({ space: 2 }) {
                 ForEach(this.visibleTopDanmaku(), (d: FixedDanmaku) => {
-                  Text(d.text)
+                  Text(this.fixedDanmakuLabel(d))
                     .fontSize(11)
                     .fontColor('#FFFFFF')
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .textShadow([
-                      { radius: 1, color: '#000000', offsetX: 1, offsetY: 0 },
-                      { radius: 1, color: '#000000', offsetX: -1, offsetY: 0 },
-                      { radius: 1, color: '#000000', offsetX: 0, offsetY: 1 },
-                      { radius: 1, color: '#000000', offsetX: 0, offsetY: -1 },
-                      { radius: 1, color: '#000000', offsetX: 1, offsetY: 1 },
-                      { radius: 1, color: '#000000', offsetX: -1, offsetY: 1 },
-                      { radius: 1, color: '#000000', offsetX: 1, offsetY: -1 },
-                      { radius: 1, color: '#000000', offsetX: -1, offsetY: -1 },
-                      { radius: 2, color: 'rgba(0,0,0,0.9)', offsetX: 0, offsetY: 0 }
+                      { radius: 0, color: '#000000', offsetX: 1, offsetY: 0 },
+                      { radius: 0, color: '#000000', offsetX: -1, offsetY: 0 },
+                      { radius: 0, color: '#000000', offsetX: 0, offsetY: 1 },
+                      { radius: 0, color: '#000000', offsetX: 0, offsetY: -1 },
+                      { radius: 0, color: '#000000', offsetX: 0.8, offsetY: 0.8 },
+                      { radius: 0, color: '#000000', offsetX: -0.8, offsetY: 0.8 },
+                      { radius: 0, color: '#000000', offsetX: 0.8, offsetY: -0.8 },
+                      { radius: 0, color: '#000000', offsetX: -0.8, offsetY: -0.8 }
                     ])
                 }, (d: FixedDanmaku) => d.key.toString())
               }
@@ -389,21 +388,20 @@ export struct VideoPlayerPage {
             if (this.danmakuEnabled && this.bottomDanmakuList.length > 0) {
               Column({ space: 2 }) {
                 ForEach(this.visibleBottomDanmaku(), (d: FixedDanmaku) => {
-                  Text(d.text)
+                  Text(this.fixedDanmakuLabel(d))
                     .fontSize(11)
                     .fontColor('#FFFFFF')
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .textShadow([
-                      { radius: 1, color: '#000000', offsetX: 1, offsetY: 0 },
-                      { radius: 1, color: '#000000', offsetX: -1, offsetY: 0 },
-                      { radius: 1, color: '#000000', offsetX: 0, offsetY: 1 },
-                      { radius: 1, color: '#000000', offsetX: 0, offsetY: -1 },
-                      { radius: 1, color: '#000000', offsetX: 1, offsetY: 1 },
-                      { radius: 1, color: '#000000', offsetX: -1, offsetY: 1 },
-                      { radius: 1, color: '#000000', offsetX: 1, offsetY: -1 },
-                      { radius: 1, color: '#000000', offsetX: -1, offsetY: -1 },
-                      { radius: 2, color: 'rgba(0,0,0,0.9)', offsetX: 0, offsetY: 0 }
+                      { radius: 0, color: '#000000', offsetX: 1, offsetY: 0 },
+                      { radius: 0, color: '#000000', offsetX: -1, offsetY: 0 },
+                      { radius: 0, color: '#000000', offsetX: 0, offsetY: 1 },
+                      { radius: 0, color: '#000000', offsetX: 0, offsetY: -1 },
+                      { radius: 0, color: '#000000', offsetX: 0.8, offsetY: 0.8 },
+                      { radius: 0, color: '#000000', offsetX: -0.8, offsetY: 0.8 },
+                      { radius: 0, color: '#000000', offsetX: 0.8, offsetY: -0.8 },
+                      { radius: 0, color: '#000000', offsetX: -0.8, offsetY: -0.8 }
                     ])
                 }, (d: FixedDanmaku) => d.key.toString())
               }
@@ -512,6 +510,7 @@ export struct VideoPlayerPage {
       }
       // 弹幕初始状态跟随设置：设置关闭时弹幕自动关，开启时始终开
       this.danmakuEnabled = this.alwaysDanmaku;
+      this.bindPlaybackHelpers();
       // 没有带清晰度参数时按设置里的低分辨率偏好取默认值
       if (!(this.qn > 0)) {
         this.qn = getPreferredQn();
@@ -537,6 +536,59 @@ export struct VideoPlayerPage {
   // ===================================================================
   //  播放地址获取
   // ===================================================================
+
+  /** 把三个独立模块接上页面：它们只做判定，动作仍由页面执行 */
+  private bindPlaybackHelpers(): void {
+    this.reporter.configure(
+      (): boolean => this.canReportProgress(),
+      (): number => this.getVideoPosition(),
+      async (progressSec: number): Promise<void> => {
+        const card: VideoCard | null = this.videoCard;
+        if (card === null) {
+          return;
+        }
+        const result = await reportWatchProgress(card.aid, this.cid, progressSec);
+        if (!result.success && result.code !== -101) {
+          console.warn('[VideoPlayer] 历史记录上报失败: ' + result.message);
+        }
+      }
+    );
+    this.guard.configure(
+      (): number => this.getVideoPosition(),
+      (): boolean => this.isPlaying,
+      (): boolean => this.isSeeking,
+      (): boolean => this.isBuffering,
+      (show: boolean): void => {
+        // 拖动进度造成的那次加载不弹遮罩：进度条上已经有反馈，
+        // 再压一个方块在画面中间只会像卡住了
+        if (show && (this.isSeeking || this.isSeekLoading)) {
+          return;
+        }
+        this.showBufferOverlay = show;
+      },
+      (): void => {
+        this.handleBufferingEnd();
+      },
+      (): void => {
+        this.retryCount = 0;
+      }
+    );
+  }
+
+  /** 进度上报的前置条件：暂停 / 缓冲 / 拖动 / 番剧 / 无 aid 都不发 */
+  private canReportProgress(): boolean {
+    if (!this.isPlaying || this.isBuffering || this.isSeeking) {
+      return false;
+    }
+    if (AppStorage.get<boolean>('neverRecordHistory') === true) {
+      return false;
+    }
+    const card: VideoCard | null = this.videoCard;
+    if (this.source === 'pgc' || card === null || card.aid <= 0 || this.cid <= 0) {
+      return false;
+    }
+    return true;
+  }
 
   getVideoPosition(): number {
     try {
@@ -580,8 +632,7 @@ export struct VideoPlayerPage {
       this.playerToast('已关闭弹幕（设置里仍是「始终开启」）');
     }
     if (this.danmakuEnabled) {
-      this.danmakuIndex = 0;
-      this.lastCheckedPosition = this.getCurrentPosition() / 1000;
+      this.danmakuScheduler.alignTo(this.getCurrentPosition());
       this.clearFixedDanmaku();
       try {
         this.barrageController.clearInScreen();
@@ -603,8 +654,7 @@ export struct VideoPlayerPage {
         return;
       }
       this.danmakuEnabled = true;
-      this.danmakuIndex = 0;
-      this.lastCheckedPosition = this.getCurrentPosition() / 1000;
+      this.danmakuScheduler.alignTo(this.getCurrentPosition());
       this.clearFixedDanmaku();
       try {
         this.barrageController.clearInScreen();
@@ -641,22 +691,10 @@ export struct VideoPlayerPage {
       return;
     }
     const curSec: number = this.getCurrentPosition() / 1000;
-    let bestTime: number = -1;
-    let bestDiff: number = Number.MAX_VALUE;
-    for (let i: number = 0; i < this.danmakuDataList.length; i++) {
-      const d: DanmakuData = this.danmakuDataList[i];
-      if (d.text !== text) {
-        continue;
-      }
-      const diff: number = Math.abs(d.time - curSec);
-      if (diff < bestDiff) {
-        bestDiff = diff;
-        bestTime = d.time;
-      }
-    }
     // 只认「正在屏幕上滚动」的那些：同一句话在别处出现得太远就不跳
-    if (bestTime >= 0 && bestDiff <= 8) {
-      if (bestDiff >= 1.5) {
+    const bestTime: number = this.danmakuScheduler.findNearest(text, curSec, 8);
+    if (bestTime >= 0) {
+      if (Math.abs(bestTime - curSec) >= 1.5) {
         this.seekTo(bestTime * 1000 + 120);
       }
       this.playerToast('已定位到 ' + formatTime(bestTime * 1000) + ' 的这条弹幕');
@@ -997,13 +1035,8 @@ export struct VideoPlayerPage {
     // 原仓库实现：DASH 音频统一交给系统 AVPlayer 渲染（音画分离流的标准做法）
     try {
       this.audioRenderer = new DashAudioRenderer();
-      this.audioRenderer.onStateChange((state: AudioRenderState) => {
-        if (state === AudioRenderState.PLAYING) {
-          this.setStateText('音频已同步');
-        }
-      });
-
-      this.setStateText('音频加载中...');
+      // 起播时的音频状态属于内部流程，不再往画面上弹「音频加载中 / 已同步」那种提示条，
+      // 只有真出错才提示，否则每次拖动重连都会在画面顶端闪一个方块
       await this.audioRenderer.init(this.audioUrl);
 
       // 先把音频对齐到画面当前位置，再决定是否起播
@@ -1016,7 +1049,6 @@ export struct VideoPlayerPage {
       }
 
       this.startSyncTimer();
-      this.setStateText('音频就绪');
     } catch (e) {
       console.error('[VideoPlayerPage] 音频初始化失败: ' + String(e));
       this.setStateText('音频不可用');
@@ -1053,18 +1085,9 @@ export struct VideoPlayerPage {
 
   private handleBufferingStart(): void {
     this.isBuffering = true;
-    this.bufferStartPosMs = this.getVideoPosition();
-    this.startBufferWatchdog();
     this.barrageController.pause();
-    // 网络抖动时 701/702 会成对高频出现，遮罩延迟 500ms 才出现，
-    // 短抖动只当没发生，观感上就不再「一直在加载」
-    this.clearBufferOverlayTimer();
-    this.bufferOverlayTimerId = setTimeout(() => {
-      this.bufferOverlayTimerId = undefined;
-      if (this.isBuffering) {
-        this.showBufferOverlay = true;
-      }
-    }, 500);
+    // 遮罩延迟 500ms 与 8s 看门狗都在 guard 里，短抖动不弹「加载中」
+    this.guard.beginBuffering();
     if (this.isDashStream && this.audioRenderer) {
       let audioState: AudioRenderState = this.audioRenderer.getState();
       if (audioState === AudioRenderState.PLAYING) {
@@ -1074,8 +1097,7 @@ export struct VideoPlayerPage {
   }
 
   private handleBufferingEnd(): void {
-    this.clearBufferWatchdog();
-    this.clearBufferOverlayTimer();
+    this.guard.endBuffering();
     this.showBufferOverlay = false;
     this.isBuffering = false;
     if (this.danmakuEnabled && this.isPlaying) {
@@ -1099,45 +1121,13 @@ export struct VideoPlayerPage {
     }
   }
 
-  /**
-   * 缓冲看门狗：ijk 的 702（缓冲结束）在网络抖动/拖动后会偶发丢失，
-   * 一旦丢失 isBuffering 会一直为 true，「加载中」遮罩就一直挂在画面上。
-   * 这里用视频时间轴做兜底：只要画面位置还在往前走，就说明早就恢复了。
-   */
-  private startBufferWatchdog(): void {
-    this.clearBufferWatchdog();
-    this.bufferWatchdogId = setTimeout(() => {
-      this.bufferWatchdogId = undefined;
-      if (!this.isBuffering || this.isSeeking) {
-        return;
-      }
-      if (!this.isPlaying) {
-        return;
-      }
-      let pos: number = this.getVideoPosition();
-      if (pos > this.bufferStartPosMs + 300) {
-        console.info('[VideoPlayer] 702 丢失，看门狗收掉缓冲遮罩 pos=' + pos);
-        this.handleBufferingEnd();
-        return;
-      }
-      // 位置确实没动，判定是真缓冲，保留遮罩（但再给一次复查机会）
-      this.bufferStartPosMs = pos;
-      this.startBufferWatchdog();
-    }, 8000);
-  }
-
   private clearBufferWatchdog(): void {
-    if (this.bufferWatchdogId !== undefined) {
-      clearTimeout(this.bufferWatchdogId);
-      this.bufferWatchdogId = undefined;
-    }
+    this.guard.clearBuffering();
   }
 
   private clearBufferOverlayTimer(): void {
-    if (this.bufferOverlayTimerId !== undefined) {
-      clearTimeout(this.bufferOverlayTimerId);
-      this.bufferOverlayTimerId = undefined;
-    }
+    // 遮罩延迟与看门狗同属一个守卫，统一由它收口
+    this.guard.clearBuffering();
   }
 
   private syncAudioWithVideo(): void {
@@ -1182,20 +1172,19 @@ export struct VideoPlayerPage {
    * @param force 忽略节流间隔（例如暂停时补一次），但仍受「永不记录历史记录」开关约束
    */
   private startReportTimer(): void {
-    this.stopReportTimer();
     // 开了「永不记录历史记录」就一个定时器都不挂
     if (this.neverRecordHistory || AppStorage.get<boolean>('neverRecordHistory') === true) {
+      this.reporter.stop();
       return;
     }
-    // 60s 一跳，和节流间隔一致；开关打开时下面的 doReportProgress 会直接返回
-    this.reportTimerId = setInterval(() => this.doReportProgress(), this.REPORT_MIN_INTERVAL_MS);
+    this.reporter.start();
   }
 
   /** 设置页切换「永不记录历史记录」：正在播放时立刻生效 */
   private onNeverRecordChanged(): void {
-    this.reportInFlight = false;
+    this.reporter.resetInFlight();
     if (this.neverRecordHistory) {
-      this.stopReportTimer();
+      this.reporter.stop();
       this.playerToast('已停止记录历史记录');
     } else {
       this.startReportTimer();
@@ -1204,91 +1193,37 @@ export struct VideoPlayerPage {
   }
 
   private stopReportTimer(): void {
-    if (this.reportTimerId !== undefined) {
-      clearInterval(this.reportTimerId);
-      this.reportTimerId = undefined;
-    }
+    this.reporter.stop();
   }
 
   private doReportProgress(force?: boolean): void {
-    if (!this.isPlaying || this.isBuffering || this.isSeeking) {
-      return;
-    }
-    // 设置里开了「永不记录历史记录」：一个请求都不发
-    if (AppStorage.get<boolean>('neverRecordHistory') === true) {
-      return;
-    }
-    let vCard = this.videoCard;
-    let cid: number = this.cid;
-    if (this.source === 'pgc' || !vCard || vCard.aid <= 0 || cid <= 0) {
-      return;
-    }
-    let now: number = Date.now();
-    // 节流：网络差的时候频繁上报会跟播放流抢带宽，反而更容易卡
-    if (!force && now - this.lastReportAt < this.REPORT_MIN_INTERVAL_MS) {
-      return;
-    }
-    if (this.reportInFlight) {
-      return;
-    }
-    let progressMs: number = this.getVideoPosition();
-    if (progressMs <= 0) {
-      return;
-    }
-    let progressSec: number = Math.floor(progressMs / 1000);
-    this.lastReportAt = now;
-    this.reportInFlight = true;
-
-    // fire-and-forget: 用 .then 避免 async/await 在组件销毁后访问 this 导致 SIGSEGV
-    // 结果不再弹提示（成功/失败都只打日志），避免每看一会儿就闪一句「记录历史记录」
-    reportWatchProgress(vCard.aid, cid, progressSec).then((result) => {
-      this.reportInFlight = false;
-      if (!result.success && result.code !== -101) {
-        console.warn('[VideoPlayer] 历史记录上报失败: ' + result.message);
-      }
-    }).catch((e: Error) => {
-      this.reportInFlight = false;
-      console.warn('[VideoPlayer] 历史记录上报异常: ' + e.message);
-    });
+    this.reporter.report(force === true);
   }
 
   private async loadDanmaku(): Promise<void> {
     try {
-      let all: Array<DanmakuData> = await getDanmakuItems(this.cid);
-      if (all.length > 3000) {
-        // 滚动弹幕过密时抽样，但顶部/底部固定弹幕必须保留
-        let step: number = Math.floor(all.length / 3000);
-        if (step < 1) {
-          step = 1;
-        }
-        let sampled: Array<DanmakuData> = [];
-        for (let i: number = 0; i < all.length; i += step) {
-          sampled.push(all[i]);
-        }
-        for (let i: number = 0; i < all.length; i++) {
-          let d: DanmakuData = all[i];
-          if (d.type === 4 || d.type === 5) {
-            sampled.push(d);
-          }
-        }
-        sampled.sort((a: DanmakuData, b: DanmakuData) => a.time - b.time);
-        this.danmakuDataList = sampled;
-      } else {
-        this.danmakuDataList = all;
-      }
-      this.danmakuIndex = 0;
+      const all: Array<DanmakuData> = await getDanmakuItems(this.cid);
+      // 采样、固定弹幕保留、时间轴排序都在调度器里做
+      this.danmakuScheduler.setData(all);
     } catch (_e) {
-      this.danmakuDataList = [];
+      this.danmakuScheduler.setData([]);
     }
   }
 
   private startDanmakuTimer(): void {
     this.stopDanmakuTimer();
-    this.danmakuIndex = 0;
-    this.lastCheckedPosition = 0;
+    this.danmakuScheduler.reset();
     this.clearFixedDanmaku();
-    // 200ms 一档，配合下面的追赶式补发，避免弹幕比画面慢半拍
+    // 200ms 一档，配合追赶式补发，避免弹幕比画面慢半拍
     this.danmakuTimer = setInterval(() => this.syncDanmaku(), 200);
+  }
+
+  /** 该滚的时候确认弹幕层在滚（缓冲 702 丢失、拖动后残留的暂停都在这里兜住） */
+  private ensureBarrageRunning(): void {
+    if (!this.danmakuEnabled || !this.isPlaying || this.isBuffering || this.isSeeking) {
+      return;
+    }
+    this.barrageController.start();
   }
 
   private stopDanmakuTimer(): void {
@@ -1311,24 +1246,56 @@ export struct VideoPlayerPage {
   /** 把一条弹幕放进顶部或底部的固定槽（时间轴以视频位置为基准） */
   private pushFixedDanmaku(text: string, top: boolean, posMs: number): void {
     const time: number = this.FIXED_DANMAKU_BASE_MS + Math.min(text.length, 20) * 60;
-    this.fixedDanmakuSeq++;
-    const item: FixedDanmaku = { key: this.fixedDanmakuSeq, text: text, expireAt: posMs + time };
-    if (top) {
-      const next: Array<FixedDanmaku> = this.topDanmakuList.slice();
-      next.push(item);
-      // 顶部最多同屏 3 条，超出淘汰最早的
-      while (next.length > 3) {
-        next.shift();
+    const repeat: number = this.danmakuScheduler.repeatCount(text);
+    // 同一句固定弹幕被刷了太多次（>20）时不再一条条往上堆，
+    // 只留一行「内容 ×N」，后面同款的到来只负责续时长
+    const collapse: boolean = repeat > this.FIXED_REPEAT_COLLAPSE;
+    const cur: Array<FixedDanmaku> = top ? this.topDanmakuList : this.bottomDanmakuList;
+
+    if (collapse) {
+      for (let i: number = 0; i < cur.length; i++) {
+        if (cur[i].text === text && cur[i].count === repeat) {
+          const refreshed: Array<FixedDanmaku> = cur.slice();
+          refreshed[i] = {
+            key: cur[i].key,
+            text: text,
+            count: repeat,
+            expireAt: posMs + time
+          };
+          this.assignFixedDanmaku(top, refreshed);
+          return;
+        }
       }
-      this.topDanmakuList = next;
-    } else {
-      const nextB: Array<FixedDanmaku> = this.bottomDanmakuList.slice();
-      nextB.push(item);
-      while (nextB.length > 2) {
-        nextB.shift();
-      }
-      this.bottomDanmakuList = nextB;
     }
+
+    this.fixedDanmakuSeq++;
+    const item: FixedDanmaku = {
+      key: this.fixedDanmakuSeq,
+      text: text,
+      count: collapse ? repeat : 1,
+      expireAt: posMs + time
+    };
+    const next: Array<FixedDanmaku> = cur.slice();
+    next.push(item);
+    // 顶部最多同屏 3 条、底部 2 条，超出淘汰最早的
+    const cap: number = top ? 3 : 2;
+    while (next.length > cap) {
+      next.shift();
+    }
+    this.assignFixedDanmaku(top, next);
+  }
+
+  private assignFixedDanmaku(top: boolean, list: Array<FixedDanmaku>): void {
+    if (top) {
+      this.topDanmakuList = list;
+    } else {
+      this.bottomDanmakuList = list;
+    }
+  }
+
+  /** 固定弹幕的显示文案：重复的合并成「内容 ×N」 */
+  private fixedDanmakuLabel(d: FixedDanmaku): string {
+    return d.count > 1 ? d.text + ' ×' + d.count : d.text;
   }
 
   /** 移除已经到时间的固定弹幕（posMs 为当前视频位置，暂停时不调用） */
@@ -1354,28 +1321,11 @@ export struct VideoPlayerPage {
     try {
       this.barrageController.clearInScreen();
     } catch (_e) { /* ignore */ }
-    if (posMs <= 0 || this.danmakuDataList.length === 0) {
-      return;
-    }
-    const targetSec: number = posMs / 1000;
-    let low: number = 0;
-    let high: number = this.danmakuDataList.length - 1;
-    let found: number = this.danmakuDataList.length;
-    while (low <= high) {
-      const mid: number = Math.floor((low + high) / 2);
-      if (this.danmakuDataList[mid].time >= targetSec) {
-        found = mid;
-        high = mid - 1;
-      } else {
-        low = mid + 1;
-      }
-    }
-    this.danmakuIndex = found;
-    this.lastCheckedPosition = targetSec;
+    this.danmakuScheduler.alignTo(posMs);
   }
 
   private syncDanmaku(): void {
-    if (!this.danmakuEnabled || this.danmakuDataList.length === 0) {
+    if (!this.danmakuEnabled || this.danmakuScheduler.size() === 0) {
       return;
     }
     // 暂停 / 拖动进度时既不清理固定弹幕也不补发：
@@ -1384,31 +1334,26 @@ export struct VideoPlayerPage {
       return;
     }
     try {
-      const curMs: number = this.getCurrentPosition();
+      // 弹幕层可能因为缓冲 701 / 拖动被停掉，而 702 偶发丢失后就再也不关了。
+      // 每档顺手确认一次「该滚的时候在滚」，避免弹幕从此定格 / 消失。
+      this.ensureBarrageRunning();
+      // 用视频时间轴对齐弹幕：既跟着画面走，又省掉每 200ms 一次读 AVPlayer 进度的 IPC
+      let curMs: number = this.getVideoPosition();
+      if (curMs <= 0) {
+        curMs = this.getCurrentPosition();
+      }
       if (curMs <= 0) {
         return;
       }
-      const curSec: number = curMs / 1000;
       this.pruneFixedDanmaku(curMs);
-      if (curSec < this.lastCheckedPosition) {
-        // 回退（重播/回拖），重新对齐
-        this.danmakuIndex = 0;
+      const tick: DanmakuTickResult = this.danmakuScheduler.tick(curMs);
+      if (tick.rewound) {
+        // 回退（重播/回拖）：清屏后从 0 重新走
         this.clearFixedDanmaku();
         this.barrageController.clearInScreen();
       }
-      this.lastCheckedPosition = curSec;
-      let added: number = 0;
-      const maxPerSync: number = 12;
-      while (this.danmakuIndex < this.danmakuDataList.length && added < maxPerSync) {
-        const data: DanmakuData = this.danmakuDataList[this.danmakuIndex];
-        if (data.time > curSec + 0.2) {
-          break;
-        }
-        this.danmakuIndex++;
-        // 已经落后画面太多的弹幕不再补发，直接丢掉，避免越滚越慢
-        if (data.time < curSec - this.DANMAKU_MAX_LAG_SEC) {
-          continue;
-        }
+      for (let i: number = 0; i < tick.items.length; i++) {
+        const data: DanmakuData = tick.items[i];
         if (data.type === 5) {
           this.pushFixedDanmaku(data.text, true, curMs);
         } else if (data.type === 4) {
@@ -1417,10 +1362,8 @@ export struct VideoPlayerPage {
           const bi: BarrageItem = createBarrageItem(data);
           this.barrageController.add(bi.text, bi.textColor[0], bi.speed);
         }
-        added++;
       }
-    } catch (_e) { /* ignore */
-    }
+    } catch (_e) { /* ignore */ }
   }
 
   private startPlay(): void {
@@ -1430,7 +1373,7 @@ export struct VideoPlayerPage {
     }
 
     try {
-      this.mIjkMediaPlayer.setDebug(true);
+      this.mIjkMediaPlayer.setDebug(isPlayerDebugEnabled());
       this.mIjkMediaPlayer.setContext(this.mContext, this.XCOMPONENT_ID);
       this.mIjkMediaPlayer.native_setup();
 
@@ -1643,18 +1586,11 @@ export struct VideoPlayerPage {
 
   /** 稳定播放 30s 后才清零重连计数，网络持续抖动时不会无限重连 */
   private scheduleRetryReset(): void {
-    this.clearRetryReset();
-    this.stableTimerId = setTimeout(() => {
-      this.stableTimerId = undefined;
-      this.retryCount = 0;
-    }, 30000);
+    this.guard.scheduleStableReset();
   }
 
   private clearRetryReset(): void {
-    if (this.stableTimerId !== undefined) {
-      clearTimeout(this.stableTimerId);
-      this.stableTimerId = undefined;
-    }
+    this.guard.clearStable();
   }
 
   /** 重连次数用尽后的手动重试：重新取地址、重建播放器，并接着上次的进度播 */
@@ -1819,6 +1755,8 @@ export struct VideoPlayerPage {
 
   private onPinchStart(): void {
     this.saveScale = this.curScale;
+    // 缩放过程中先让弹幕画布停手，别和整页重排抢帧
+    this.barrageController.setSuppress(true);
   }
 
   private onPinchUpdate(event: GestureEvent): void {
@@ -1829,6 +1767,7 @@ export struct VideoPlayerPage {
     // 缩放结束后黑边位置会变，重新算一次固定弹幕的落脚区域
     this.restrictBoundary();
     this.updateVideoEdges();
+    this.barrageController.setSuppress(false);
   }
 
   private onDigitalCrownAction(event: CrownEvent): void {
@@ -1839,6 +1778,7 @@ export struct VideoPlayerPage {
     }
     this.curScale = newScale;
     this.restrictBoundary();
+    this.updateVideoEdges();
     try {
       vibrator.startVibration({
         type: 'time',
@@ -1854,15 +1794,30 @@ export struct VideoPlayerPage {
   private onPanStart(): void {
     this.saveOffsetX = this.curOffsetX;
     this.saveOffsetY = this.curOffsetY;
+    this.pendingOffsetX = this.curOffsetX;
+    this.pendingOffsetY = this.curOffsetY;
+    this.barrageController.setSuppress(true);
   }
 
   private onPanUpdate(event: GestureEvent): void {
-    this.curOffsetX = this.saveOffsetX + event.offsetX;
-    this.curOffsetY = this.saveOffsetY + event.offsetY;
+    // 手指事件比屏幕刷新快得多，每个事件都写一次 @State 会触发整页重建，
+    // 拖动时反而卡顿、弹幕层还会被刷成一块空白。这里按 30ms 节流，松手时再补最后一帧。
+    this.pendingOffsetX = this.saveOffsetX + event.offsetX;
+    this.pendingOffsetY = this.saveOffsetY + event.offsetY;
+    const now: number = Date.now();
+    if (now - this.lastPanApplyMs < 30) {
+      return;
+    }
+    this.lastPanApplyMs = now;
+    this.curOffsetX = this.pendingOffsetX;
+    this.curOffsetY = this.pendingOffsetY;
   }
 
   private onPanEnd(): void {
+    this.curOffsetX = this.pendingOffsetX;
+    this.curOffsetY = this.pendingOffsetY;
     this.restrictBoundary();
+    this.barrageController.setSuppress(false);
   }
 
   private onDoubleTap(): void {

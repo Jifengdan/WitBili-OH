@@ -440,7 +440,7 @@ export struct SettingsPage {
             .backgroundColor(cardBgOf(this.customBgKey))
             .margin({ bottom: 18 })
 
-            Text('反馈渠道：@0o0社区 基枫丹')
+            Text('反馈渠道：@0o0社区 基枫丹（群内反馈）')
               .fontSize(12)
               .fontColor(fgSubOnBg(this.customBgKey))
               .width('100%')

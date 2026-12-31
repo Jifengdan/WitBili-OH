@@ -3,7 +3,7 @@
  *
  * 原来的三方库 @esky/barrage 用 Canvas 画字时只调 fillText，没有描边能力，
  * 在亮背景（番剧片头、白底画面）上白字完全看不清。
- * 这里换成自己画：先 strokeText 描一圈黑边，再 fillText 填白，
+ * 这里换成自己画：先 strokeText 描一圈细黑边，再 fillText 填白，
  * 和置顶/置底弹幕的黑边视觉保持一致。
  */
 
@@ -38,6 +38,7 @@ export class DanmakuRollController {
   onAdd: (text: string, color: string, speed: number) => void = () => { };
   onSetRunning: (running: boolean) => void = () => { };
   onClear: () => void = () => { };
+  onSetSuppress: (suppress: boolean) => void = () => { };
 
   add(text: string, color: string, speed: number): void {
     this.onAdd(text, color, speed);
@@ -53,6 +54,17 @@ export class DanmakuRollController {
 
   clearInScreen(): void {
     this.onClear();
+  }
+
+  /**
+   * 画面临时停手（拖动 / 缩放画面期间用）
+   *
+   * 手势过程中每帧都在重排整页，这时候还让 Canvas 抢占绘制，
+   * 会出现「弹幕区域变成一块空白矩形」「弹幕突然都不见了」的观感。
+   * 停手期间不移动也不重绘，松手后恢复，弹幕原地继续滚。
+   */
+  setSuppress(suppress: boolean): void {
+    this.onSetSuppress(suppress);
   }
 }
 
@@ -73,6 +85,12 @@ export struct RollingDanmaku {
   private timerId: number = -1;
   private lastTickMs: number = 0;
   private seq: number = 0;
+  /** 画面是否需要重绘：没有弹幕、也没清过场时不再空跑 clearRect */
+  private dirty: boolean = true;
+  /** 手势进行中：停手不画，避免和整页重排抢帧、也避免留下空白矩形 */
+  private suppressed: boolean = false;
+  /** 50ms 一档（20fps）：弹幕匀速横移，20fps 观感几乎看不出差别，但比 25fps 少两成绘制开销 */
+  private readonly TICK_MS: number = 50;
   private readonly FONT_SIZE: number = 11;
   private readonly LANE_GAP: number = 10;
   private readonly MAX_LANES: number = 6;
@@ -82,14 +100,33 @@ export struct RollingDanmaku {
       this.pushItem(text, color, speed);
     };
     this.controller.onSetRunning = (r: boolean): void => {
+      // 已经在滚就别重复起一遍：上层的兜底会每档调一次 start()，
+      // 每次重置时钟、置脏都会多画一帧
+      if (r && this.running) {
+        return;
+      }
       this.running = r;
       this.lastTickMs = Date.now();
+      this.dirty = true;
       this.ensureTimer();
     };
     this.controller.onClear = (): void => {
       this.items = [];
       this.laneEnd = [];
+      this.dirty = true;
       this.draw();
+      this.dirty = false;
+    };
+    this.controller.onSetSuppress = (suppress: boolean): void => {
+      if (suppress === this.suppressed) {
+        return;
+      }
+      this.suppressed = suppress;
+      if (!suppress) {
+        // 松手后时钟重新起步，并把这一帧补上，避免恢复瞬间弹幕原地停住
+        this.lastTickMs = Date.now();
+        this.dirty = true;
+      }
     };
     this.startTimer();
   }
@@ -99,6 +136,7 @@ export struct RollingDanmaku {
     this.controller.onAdd = (): void => { };
     this.controller.onSetRunning = (): void => { };
     this.controller.onClear = (): void => { };
+    this.controller.onSetSuppress = (): void => { };
   }
 
   private startTimer(): void {
@@ -106,7 +144,7 @@ export struct RollingDanmaku {
     this.lastTickMs = Date.now();
     this.timerId = setInterval(() => {
       this.tick();
-    }, 40);
+    }, this.TICK_MS);
   }
 
   private stopTimer(): void {
@@ -142,6 +180,11 @@ export struct RollingDanmaku {
 
   private pushItem(text: string, color: string, speedFactor: number): void {
     if (text === '' || this.canvasW <= 0) {
+      return;
+    }
+    // 暂停 / 手势停手期间不入队：这些弹幕停在右边界外面看不见，
+    // 却会把轨道占满，恢复后新弹幕全被挡掉，看起来就是「弹幕没了」
+    if (!this.running || this.suppressed) {
       return;
     }
     if (this.laneEnd.length !== this.laneCount()) {
@@ -180,6 +223,7 @@ export struct RollingDanmaku {
     item.x = this.canvasW;
     this.laneEnd[lane] = this.canvasW + w;
     this.items.push(item);
+    this.dirty = true;
     if (this.items.length > 40) {
       this.items.splice(0, this.items.length - 40);
     }
@@ -192,13 +236,17 @@ export struct RollingDanmaku {
   }
 
   private tick(): void {
+    // 手势期间彻底停手：不移动、不重绘
+    if (this.suppressed) {
+      return;
+    }
     const now: number = Date.now();
     let dt: number = (now - this.lastTickMs) / 1000;
     this.lastTickMs = now;
     if (dt <= 0 || dt > 1) {
-      dt = 0.04;
+      dt = this.TICK_MS / 1000;
     }
-    if (this.running) {
+    if (this.running && this.items.length > 0) {
       if (this.laneEnd.length !== this.laneCount()) {
         this.laneEnd = new Array<number>();
         for (let i: number = 0; i < this.laneCount(); i++) {
@@ -217,8 +265,13 @@ export struct RollingDanmaku {
         }
         idx++;
       }
+      this.dirty = true;
     }
-    this.draw();
+    // 屏幕上没弹幕就什么都不画：空转的 clearRect 也会占 GPU/CPU
+    if (this.dirty && this.canvasW > 0 && this.canvasH > 0) {
+      this.draw();
+      this.dirty = false;
+    }
   }
 
   private draw(): void {
@@ -227,17 +280,25 @@ export struct RollingDanmaku {
     }
     try {
       this.ctx.clearRect(0, 0, this.canvasW, this.canvasH);
+      if (this.items.length === 0) {
+        return;
+      }
       this.applyFont();
       this.ctx.textBaseline = 'top';
       this.ctx.lineJoin = 'round';
+      // 描边样式所有弹幕都一样，整帧设一次就够，不要在循环里重复赋值
+      this.ctx.lineWidth = 2;
+      this.ctx.strokeStyle = '#000000';
+      let lastColor: string = '';
       for (let i: number = 0; i < this.items.length; i++) {
         const it: RollItem = this.items[i];
         const y: number = it.lane * this.laneHeight() + 3;
-        // 描边：宽度 3 的黑边，圆角连接，避免细横竖笔画出现毛刺
-        this.ctx.lineWidth = 3;
-        this.ctx.strokeStyle = '#000000';
+        // 描边：细黑边（线宽 2，可见边约 1px），圆角连接，避免细横竖笔画出现毛刺
         this.ctx.strokeText(it.text, it.x, y);
-        this.ctx.fillStyle = it.color;
+        if (it.color !== lastColor) {
+          this.ctx.fillStyle = it.color;
+          lastColor = it.color;
+        }
         this.ctx.fillText(it.text, it.x, y);
       }
     } catch (_e) { /* ignore */ }
@@ -266,10 +327,12 @@ export struct RollingDanmaku {
         this.canvasW = this.ctx.width;
         this.canvasH = this.ctx.height;
         this.draw();
+        this.dirty = false;
       })
       .onAreaChange(() => {
         this.canvasW = this.ctx.width;
         this.canvasH = this.ctx.height;
+        this.dirty = true;
       })
       .onTouch((event: TouchEvent) => {
         if (event.touches.length === 0) {

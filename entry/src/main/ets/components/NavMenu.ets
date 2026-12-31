@@ -33,6 +33,21 @@ export struct NavMenu {
 
         ArcListItem() {
           Row() {
+            SymbolGlyph($r("sys.symbol.hand_thumbsup_fill")).fontSize(20).fontColor(['#FB7299']).width(32)
+            Text('热门').fontSize(17).fontColor('#EEEEEE').margin({ left: 8 })
+          }
+          .width('80%')
+          .padding({ top: 14, bottom: 14, left: 16 })
+          .borderRadius(10)
+          .backgroundColor('#161616')
+          .onClick(() => {
+            // 一级页：和「推荐 / 番剧 / 缓存」一致，replacePath 顶替当前层
+            this.navigateTo('Popular');
+          })
+        }
+
+        ArcListItem() {
+          Row() {
             SymbolGlyph($r("sys.symbol.play_fill")).fontSize(20).fontColor(['#FB7299']).width(32)
             Text('番剧').fontSize(17).fontColor('#EEEEEE').margin({ left: 8 })
           }
@@ -186,7 +201,7 @@ export struct NavMenu {
 
   /**
    * 从菜单跳转。
-   * 推荐 / 番剧 / 动态 / 搜索 / 个人 / 私信 / 设置 / 感谢 都是一级菜单：
+   * 推荐 / 热门 / 番剧 / 动态 / 搜索 / 个人 / 私信 / 设置 / 缓存 都是一级菜单：
    * 跳过去之后页面栈始终只有一层，左滑 / 返回就是退出应用，和推荐页行为一致，
    * 也不会出现「某个页面变成二层页面」。
    * 做法是先把栈收回到当前一级页（只 pop 到 0，不 pop 到空，避免触发退出拦截），

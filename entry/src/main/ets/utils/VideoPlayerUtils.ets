@@ -94,6 +94,20 @@ function useHardwareVideoDecoder(): boolean {
   return !(abi.includes('x86'));
 }
 
+/**
+ * 是否输出播放内核的调试日志。
+ * 默认关闭：Debug 日志本身要写文件/走 JS 回调，播放时每秒几十上百条，
+ * 会直接抢走渲染与解码的 CPU 时间，表现为画面一顿一顿。
+ * 需要排查内核问题时，把 AppStorage 里的 playerDebugLog 置 true 再进播放页即可。
+ */
+export function isPlayerDebugEnabled(): boolean {
+  try {
+    return AppStorage.get<boolean>('playerDebugLog') === true;
+  } catch (e) {
+    return false;
+  }
+}
+
 export function applyDefaultPlayerOptions(player: IjkMediaPlayer): void {
   const hardDecode: string = useHardwareVideoDecoder() ? '1' : '0';
   player.setOption('4', 'start-on-prepared', '0');
@@ -104,8 +118,12 @@ export function applyDefaultPlayerOptions(player: IjkMediaPlayer): void {
   player.setOption('4', 'packet-buffering', '1');
   player.setOption('4', 'max-buffer-size', '20971520');
   player.setOption('4', 'min-frames', '25');
+  // 只丢「已经错过显示时刻」的迟到帧。原来这里被后面一行覆盖成 5
+  // （1 迟到帧 + 4 非关键帧全丢），等于主动丢掉大量正常帧，画面看着发跳
   player.setOption('4', 'framedrop', '1');
-  player.setOption('4', 'max-fps', '30');
+  // 渲染上限放到 60fps：30fps 的片源不受影响，60fps 片源原来被硬压成 30fps，
+  // 运动镜头是最明显的「一顿一顿」来源；真跟不上时由 framedrop 只丢迟到帧兜底
+  player.setOption('4', 'max-fps', '60');
   player.setOption('4', 'sync-av-start', '1');
   player.setOption('4', 'infbuf', '0');
   // 读超时：15s 对 Wi-Fi 抖动的场景太激进，稍有卡顿就抛 IO 错误触发整条重连链路
@@ -116,8 +134,8 @@ export function applyDefaultPlayerOptions(player: IjkMediaPlayer): void {
   // 让 FFmpeg 的 HTTP 层自己重连续传，避免瞬时断流直接上抛成播放错误
   player.setOption('1', 'reconnect', '1');
   player.setOption('1', 'reconnect_delay_max', '5');
-  player.setOption('4', "framedrop", "5");
-  player.setOption('4', "soundtouch", "1");
+  // 音频重采样器保持默认开启：这个内核的 OH 音频输出和它绑在一起，关了反而可能没声
+  player.setOption('4', 'soundtouch', '1');
 }
 
 export function setupPlayerHeaders(player: IjkMediaPlayer): void {

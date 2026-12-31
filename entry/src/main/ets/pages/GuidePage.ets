@@ -54,6 +54,20 @@ export struct GuidePage {
     },
     {
       no: '02',
+      title: '热门',
+      desc: '不想刷推荐时，直接看全站热榜',
+      points: [
+        '菜单进「热门」，按综合热度排，不掺推荐算法',
+        '滑到底自动加载下一页，下拉可刷新',
+        '点卡片进详情页，和推荐页一样能播放、缓存',
+        '不需要登录也能看'
+      ],
+      actionLabel: '打开热门页',
+      action: 'popular',
+      demo: false
+    },
+    {
+      no: '03',
       title: '视频播放',
       desc: '用演示视频把手势一个个试出来',
       points: [
@@ -67,7 +81,7 @@ export struct GuidePage {
       demo: true
     },
     {
-      no: '03',
+      no: '04',
       title: '弹幕',
       desc: '弹幕分三层，不会互相压住',
       points: [
@@ -81,7 +95,7 @@ export struct GuidePage {
       demo: true
     },
     {
-      no: '04',
+      no: '05',
       title: '视频缓存',
       desc: '普通视频和番剧都能缓存到手表',
       points: [
@@ -95,7 +109,7 @@ export struct GuidePage {
       demo: false
     },
     {
-      no: '05',
+      no: '06',
       title: '番剧',
       desc: '不会点进去就直接开播，先看详情再决定',
       points: [
@@ -109,7 +123,7 @@ export struct GuidePage {
       demo: false
     },
     {
-      no: '06',
+      no: '07',
       title: '评论与互动',
       desc: '用演示视频走一遍评论、三连',
       points: [
@@ -123,12 +137,12 @@ export struct GuidePage {
       demo: true
     },
     {
-      no: '07',
+      no: '08',
       title: '菜单与账号',
       desc: '所有一级页面都在侧边菜单里',
       points: [
         '点页面顶部标题打开菜单，左上角即可收起',
-        '一级页：推荐、番剧、动态、搜索、我的、缓存',
+        '一级页：推荐、热门、番剧、动态、搜索、我的、缓存',
         '「我的」里可扫码或验证码登录、查看历史',
         '登录后同样在「我的」里可以退出登录'
       ],
@@ -137,7 +151,7 @@ export struct GuidePage {
       demo: false
     },
     {
-      no: '08',
+      no: '09',
       title: '设置与外观',
       desc: '按你的手表和网络情况调一遍',
       points: [
@@ -179,15 +193,19 @@ export struct GuidePage {
     }
   }
 
+  private slideScroller: Scroller = new Scroller();
+
   private goPrev(): void {
     if (this.index > 0) {
       this.index = this.index - 1;
+      this.slideScroller.scrollEdge(Edge.Top);
     }
   }
 
   private goNext(): void {
     if (!this.isLast()) {
       this.index = this.index + 1;
+      this.slideScroller.scrollEdge(Edge.Top);
       return;
     }
     this.toast('引导看完了，随时可在设置里重学');
@@ -261,6 +279,11 @@ export struct GuidePage {
       this.goFirstLevel('Rcmd');
       return;
     }
+    if (item.action === 'popular') {
+      this.toast('之后从 设置 → 新手引导 可以继续学');
+      this.goFirstLevel('Popular');
+      return;
+    }
     if (item.action === 'bangumi') {
       this.toast('之后从 设置 → 新手引导 可以继续学');
       this.goFirstLevel('BangumiIndex');
@@ -301,9 +324,9 @@ export struct GuidePage {
       Divider()
         .color('#33FFFFFF')
         .strokeWidth(1)
-        .margin({ top: 8, bottom: 8 })
+        .margin({ top: 6, bottom: 6 })
 
-      Column({ space: 5 }) {
+      Column({ space: 4 }) {
         ForEach(item.points, (p: string) => {
           Row() {
             Circle()
@@ -353,8 +376,8 @@ export struct GuidePage {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       .width('100%')
-      .padding({ top: 7, bottom: 7 })
-      .margin({ top: 10 })
+      .padding({ top: 6, bottom: 6 })
+      .margin({ top: 8 })
       .borderRadius(12)
       .backgroundColor('#FB7299')
       .justifyContent(FlexAlign.Center)
@@ -363,7 +386,7 @@ export struct GuidePage {
       })
     }
     .width('100%')
-    .padding(14)
+    .padding(12)
     .borderRadius(16)
     .backgroundColor('rgba(22,22,22,0.92)')
   }
@@ -401,12 +424,19 @@ export struct GuidePage {
           .alignItems(VerticalAlign.Center)
 
           // 单页内容：一次只渲染当前这一页
-          Column() {
-            this.SlideCard(this.currentSlide())
+          // 圆表可用高度有限，内容比一屏高时允许上下滚动，避免要点和按钮被裁掉看不全
+          Scroll(this.slideScroller) {
+            Column() {
+              this.SlideCard(this.currentSlide())
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Center)
           }
           .layoutWeight(1)
           .width('100%')
-          .justifyContent(FlexAlign.Center)
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
+          .align(Alignment.Top)
 
           // 底部操作条
           Row() {
