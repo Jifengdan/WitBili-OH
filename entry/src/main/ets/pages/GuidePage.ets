@@ -127,7 +127,8 @@ export struct GuidePage {
       title: '评论与互动',
       desc: '用演示视频走一遍评论、三连',
       points: [
-        '视频详情页下滑看评论，可回复楼主',
+        '视频详情页左滑看评论，可回复楼主',
+        '评论页右滑切到相关视频推荐，可接着看下一个',
         '点某条评论的「回复」就回复这一条',
         '输入框会提示正在回复谁，可一键取消',
         '点赞、投币、收藏都在视频操作区'
@@ -247,7 +248,7 @@ export struct GuidePage {
   }
 
   private openDemoDetail(): void {
-    this.toast('详情页下滑就是评论区，可以试试回复，也能试缓存');
+    this.toast('详情页左滑就是评论区，可以试试回复，也能试缓存');
     this.pageStack.pushPath({ name: 'VideoDetail', param: this.demoCard() });
   }
 
